@@ -145,21 +145,26 @@ const FEEL = {
   pushSpring: 0.0015,    // how firmly the air raises it
   drawIn: 0.02,          // how far a bulge between fingers draws skin in past a finger at its edge
                          // (more than the bulge can take up and the spare skin ridges across it)
+  leaveTime: 0.15,       // seconds for a bulge's lift to fade once one of its fingers has lifted...
+  roomTime: 0.45,        // ...and for the other fingertip to close back in on where the bulge was
   bulgeTaut: 0.1,        // how taut the air pulls the skin of a bulge: rounds its top and irons out ridges on it
   bulgeLag: 0.25,        // seconds the gathered-skin lift takes to follow
   inflate: 0.000012,     // how strongly gathered skin balloons outward
   maxSlide: 0.2,         // furthest the skin can be dragged from where it started
 
   tiltLight: 1.0,        // how far the lights swing as the phone tilts (0 = lights fixed, 1 = true to life)
+  lightX: 1.04,          // where the light sits across the frame: 0 = left edge, 1 = right edge
+  lightY: 0.98,          // ...and up it: 0 = bottom edge, 1 = top edge
+  lightHeight: 1.27,     // how far in front of the skin the light is; lower rakes across it
 };
 
 // Slider values baked in by the tuning panel's "Save as default" button. They
 // override the numbers above. Keep this on one line: the button rewrites it.
 // Shown at the top of the settings panel, to tell which copy of the app a device
 // has loaded. Raise the number with every change to this file.
-const VERSION = 'Version 36 \u00b7 22 Dec 2026';
+const VERSION = 'Version 39 \u00b7 22 Dec 2026';
 
-const SAVED_DEFAULTS = {"stepsPerSecond":1440,"damping":0.08,"thickness":0.3786,"recoverTime":0.05,"airSpring":0.00009972,"tautness":0.0005,"stretch":0.1134,"slideDrag":0.1,"uneven":0,"bend":0.05,"pressDepth":0.14,"fingerRadius":0.04921,"sinkTime":0.06666,"swell":20.77,"pressure":0.000005,"pushSwell":1,"pushSpread":1,"drawIn":0.02,"pushTravel":0.2564,"tiltLight":1,"steady":1,"grip":0.0001,"inflate":0.00003,"maxSlide":0.4};
+const SAVED_DEFAULTS = {"stepsPerSecond":1440,"damping":0.08,"thickness":0.3786,"recoverTime":0.05,"airSpring":0.00009972,"tautness":0.0005,"stretch":0.1134,"slideDrag":0.1,"uneven":0,"bend":0.05,"pressDepth":0.14,"fingerRadius":0.04921,"sinkTime":0.06666,"swell":20.77,"pressure":0.000005,"pushSwell":1,"pushSpread":1,"drawIn":0.02,"pushTravel":0.2564,"lightX":0.462,"lightY":1.116,"lightHeight":2.047,"tiltLight":2.919,"steady":2.392,"grip":0.0001,"inflate":0.00003,"maxSlide":0.4};
 Object.assign(FEEL, SAVED_DEFAULTS);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -310,6 +315,10 @@ const simFragment = /* glsl */`
       firm = max(firm, alone * fan);
     }
     swellHere = min(swellHere, uPushLimit.x);
+    // (how much swell the fingertips make room for: more than the swell itself
+    // while a bulge is fading after one of its fingers has lifted, see below)
+    float roomHere = swellHere;
+    float going = 0.0;   // where a bulge is being let down after one of its fingers lifted
 
     // Two fingers closing on each other. The skin between them has nowhere to go
     // along the line joining them, so it stands up: a mound centred midway between
@@ -318,10 +327,16 @@ const simFragment = /* glsl */`
     // over the gap that is left: the air squeezed out of the closed part has only
     // the remaining part to stand in. So it keeps growing for as long as the fingers
     // keep closing, faster as the gap gets small, and sinks back as they part.
+    // A finger that has just lifted keeps its place for a moment (marked by a
+    // negative radius), and its bulge fades out: the height it lifts the skin to
+    // first, then, more slowly, the room the other fingertip leaves for it. Taken
+    // away at once, that fingertip's surround came down on the raised skin in one
+    // step and burst it outward.
     for (int i = 0; i < MAX_TOUCHES; i++) {
-      if (uFB[i].z <= 0.0) continue;
+      if (uFB[i].z == 0.0) continue;
       for (int j = i + 1; j < MAX_TOUCHES; j++) {
-        if (uFB[j].z <= 0.0) continue;
+        if (uFB[j].z == 0.0) continue;
+        float left = (uFB[i].z < 0.0 ? uFB[i].y : 1.0) * (uFB[j].z < 0.0 ? uFB[j].y : 1.0);
         vec2 other = uFA[j].zw - uFA[i].zw;
         float gap = max(length(other), 1e-4);
         float closed = uStartGap[i * MAX_TOUCHES + j] - gap;
@@ -335,8 +350,11 @@ const simFragment = /* glsl */`
         float s = min(sideways / outTo, 1.0), l = min(lengthways / past, 1.0);
         float mound = (1.0 - s * s) * (1.0 - l * l);
         float rise = uRise * closed / (gap + 0.3);
-        swellHere += rise * mound * mound;
-        firm = max(firm, min(1.5 * mound * mound, 1.0) * smoothstep(0.0, 0.03, closed));
+        swellHere += left * rise * mound * mound;
+        // (how firmly a lifted finger's bulge is being let down rides in the unused start of its position)
+        going = max(going, max(uFB[i].z < 0.0 ? uFA[i].x : 0.0, uFB[j].z < 0.0 ? uFA[j].x : 0.0) * min(1.5 * mound * mound, 1.0));
+        roomHere += rise * mound * mound;
+        firm = max(firm, left * min(1.5 * mound * mound, 1.0) * smoothstep(0.0, 0.03, closed));
         // The mound takes up more skin than the flat patch it rose from. It
         // takes it along the line of the squeeze: skin at each finger's end of
         // the mound is drawn toward its middle. A finger moving in brings that
@@ -347,24 +365,36 @@ const simFragment = /* glsl */`
         float away = max(length(fromMiddle), 0.02);
         float cameIn = -dot(movedHere.xy, fromMiddle) / away;
         float atAnEnd = smoothstep(0.4, 0.9, lengthways / (0.5 * gap)) * (1.0 - l * l) * (1.0 - smoothstep(0.04, 0.2, sideways));
-        drawnIn -= rise * atAnEnd * (1.0 - smoothstep(0.5 * uDrawIn, uDrawIn, cameIn)) * fromMiddle / away;
+        drawnIn -= left * rise * atAnEnd * (1.0 - smoothstep(0.5 * uDrawIn, uDrawIn, cameIn)) * fromMiddle / away;
       }
     }
     // The swell runs right out to the frame and only there rolls down to meet it,
     // the way the resting pillow does.
     vec2 toEdge = min(here, uSize - here);
-    swellHere *= smoothstep(0.0, 0.05, toEdge.x) * smoothstep(0.0, 0.05, toEdge.y);
+    float atEdge = smoothstep(0.0, 0.05, toEdge.x) * smoothstep(0.0, 0.05, toEdge.y);
+    swellHere *= atEdge;
+    roomHere *= atEdge;
     // The lift stops just short of any fingertip in the way: skin pressed up
     // against a finger would only rub and shiver there.
     float lift = swellHere;
+    float closedIn = 1e3;   // the height the fingertips will hold the skin under once no swell is left
     for (int i = 0; i < MAX_TOUCHES; i++) {
       vec4 fb = uFB[i];
-      if (fb.z <= 0.0) continue;
+      if (fb.z == 0.0) continue;
+      float depth = fb.z < 0.0 ? fb.x : fb.y;   // (a finger that has just lifted: the dent it left is not lifted either)
+      fb.z = abs(fb.z);
       vec2 off = restHere.xy + movedHere.xy - uFA[i].zw;
-      lift = min(lift, fingerCeiling(fb, fb.y, dot(off, off), swellHere) - restHere.z - 0.004);
+      lift = min(lift, fingerCeiling(fb, depth, dot(off, off), roomHere) - restHere.z - 0.004);
+      if (uFB[i].z > 0.0) closedIn = min(closedIn, fingerCeiling(fb, depth, dot(off, off), 0.0) - restHere.z - 0.004);
     }
     // (at the faded sides the air only half holds the skin, so the creases there are shallower, not gone)
     force.z += uPushLimit.y * firm * max(lift - movedHere.z, 0.0);
+    // A bulge losing a finger loses the air that held it up, so its skin comes
+    // down with it. (Left to sink on its own it took most of a second, and the
+    // creases round the finger still down could not form until it had.)
+    // (down to where the fingertip still pressing will hold it, so that fingertip's
+    // surround closes back in on skin that is already there)
+    force.z -= uPushLimit.y * going * max(movedHere.z - min(max(lift, 0.0), closedIn), 0.0);
     // Air pressing out on a bulge pulls its skin taut, so the bulge is rounded
     // over the top and small ridges on it are ironed flat. (Without this the
     // top stood up as a narrow crest, which the light caught as a thin bright
@@ -398,7 +428,7 @@ const simFragment = /* glsl */`
       vec2 centre = mix(fa.xy, fa.zw, uT.y);
       vec2 off = pos.xy - centre;
       float reach = dot(off, off);
-      float ceiling = fingerCeiling(fb, mix(fb.x, fb.y, uT.y), reach, swellHere);
+      float ceiling = fingerCeiling(fb, mix(fb.x, fb.y, uT.y), reach, roomHere);
       if (pos.z > ceiling) {
         pos.z = ceiling;
         vec2 carried = (fa.zw - fa.xy) * (uT.y - uT.x);
@@ -500,6 +530,7 @@ const skinFragment = /* glsl */`
   uniform sampler2D uNormal;
   uniform vec2 uSize;
   uniform vec3 uKeyDir;    // distant key light
+  uniform float uKeyLift;  // keeps flat skin its colour when the light is moved lower or higher
   uniform vec3 uLamp;      // soft lamp that makes the big highlight
   uniform vec3 uLamp2;     // faint fill streak
   uniform vec4 uGloss;     // lamp: broad exponent, broad gain, tight exponent, tight gain
@@ -529,7 +560,7 @@ const skinFragment = /* glsl */`
     // is a smooth curve through its colours: joined by straight lines it changed
     // pace abruptly at each one, and on a steep bulge that showed as a hard-edged
     // band where the skin turned away from the light.
-    float lit = dot(N, uKeyDir);
+    float lit = dot(N, uKeyDir) + uKeyLift;
     vec3 col = lit < uStops[0] ? uCols[0] : uCols[5];
     for (int i = 1; i < 6; i++) {
       if (lit < uStops[i - 1] || lit >= uStops[i]) continue;
@@ -603,6 +634,7 @@ const simUniforms = {
   uUneven: { value: 0 },
   uDrawIn: { value: 0 },
   uBulgeTaut: { value: 0 },
+
   uGlide: { value: 1 },
   uGrid: { value: new THREE.Vector2(2, 2) },
   uK: { value: new THREE.Vector4() },
@@ -623,6 +655,7 @@ const uniforms = {
   uSize: { value: new THREE.Vector2(1, 1) },
   // Lighting values below were fitted to reference/1-rest.webp.
   uKeyDir: { value: new THREE.Vector3(0.375, 0.564, 1.0).normalize() },
+  uKeyLift: { value: 0 },
   uLamp: { value: new THREE.Vector3() },    // placed in layout()
   uLamp2: { value: new THREE.Vector3() },
   uGloss: { value: new THREE.Vector4(38, 0.86, 163, 0.114) },
@@ -683,7 +716,7 @@ function restHeightAt(x, y) {
 // window the panel slims down to leave it room. The skin itself is untouched:
 // same shape, same state, only shown at a different size. On a phone the panel
 // still slides over the balloon, as there is no room beside it.
-const stage = { left: 0, top: 0, width: 1, height: 1 };
+const stage = { left: 0, top: 0, width: 1, height: 1, covered: false };
 const withMouse = window.matchMedia('(pointer: fine)');
 function fitStage() {
   const w = window.innerWidth, h = window.innerHeight;
@@ -694,6 +727,7 @@ function fitStage() {
     const fits = panel.classList.contains('open') && w - slim >= (withMouse.matches ? 180 : 420);
     panel.style.width = fits ? slim + 'px' : '';
     if (fits) beside = w - slim;
+    stage.covered = panel.classList.contains('open') && !fits;   // the panel is lying over the balloon
   }
   const scale = beside / w;
   stage.width = Math.round(w * scale);
@@ -720,7 +754,7 @@ function layout() {
   camera.updateProjectionMatrix();
   uniforms.uSize.value.set(WX, WY);
   simUniforms.uSize.value.set(WX, WY);
-  lampRest.set(WX + 0.045, WY - 0.029, 1.27);
+  lampRest.set(WX + 0.045, WY - 0.029, LIGHT_HOME.z);
   lamp2Rest.set(WX - 0.29, WY - 0.70, 0.90);
   aimLights();
 
@@ -787,6 +821,7 @@ function layout() {
 
 const keyRest = uniforms.uKeyDir.value.clone();
 const lampRest = new THREE.Vector3(), lamp2Rest = new THREE.Vector3();
+const LIGHT_HOME = { x: 1.04, y: 0.98, z: 1.27 };   // the light sliders' values for the lights as first designed
 const tilt = { x: 0, y: 0, goalX: 0, goalY: 0, restBeta: null, restGamma: 0, lastTime: 0 };   // degrees
 let lightsMoved = false;
 
@@ -800,9 +835,22 @@ function untilt(v, ax, ay) {
 function aimLights() {
   const ax = tilt.x * FEEL.tiltLight * Math.PI / 180, ay = tilt.y * FEEL.tiltLight * Math.PI / 180;
   const centre = new THREE.Vector3(WX / 2, WY / 2, 0);
-  untilt(uniforms.uKeyDir.value.copy(keyRest), ax, ay);
-  untilt(uniforms.uLamp.value.copy(lampRest).sub(centre), ax, ay).add(centre);
-  untilt(uniforms.uLamp2.value.copy(lamp2Rest).sub(centre), ax, ay).add(centre);
+  // Where the light sliders put the lights. The lamp that makes the highlight
+  // goes where they say; the fill streak moves with it, and the distant key
+  // light turns to shine from the same side. A lower light rakes across the
+  // skin, so slopes shade harder, while flat skin keeps its colour.
+  const moved = new THREE.Vector3((FEEL.lightX - LIGHT_HOME.x) * WX, (FEEL.lightY - LIGHT_HOME.y) * WY, 0);
+  const lamp = lampRest.clone().add(moved), lamp2 = lamp2Rest.clone().add(moved);
+  lamp.z = FEEL.lightHeight;
+  lamp2.z = lamp2Rest.z * FEEL.lightHeight / LIGHT_HOME.z;
+  const homeX = (lampRest.x - centre.x) / LIGHT_HOME.z, homeY = (lampRest.y - centre.y) / LIGHT_HOME.z;
+  const key = new THREE.Vector3(
+    keyRest.x / keyRest.z + (lamp.x - centre.x) / lamp.z - homeX,
+    keyRest.y / keyRest.z + (lamp.y - centre.y) / lamp.z - homeY, 1).normalize();
+  uniforms.uKeyLift.value = keyRest.z - key.z;
+  untilt(uniforms.uKeyDir.value.copy(key), ax, ay);
+  untilt(uniforms.uLamp.value.copy(lamp).sub(centre), ax, ay).add(centre);
+  untilt(uniforms.uLamp2.value.copy(lamp2).sub(centre), ax, ay).add(centre);
   // keep the lights in front of the skin however far the phone is tipped
   uniforms.uKeyDir.value.z = Math.max(uniforms.uKeyDir.value.z, 0.25);
   uniforms.uKeyDir.value.normalize();
@@ -885,8 +933,23 @@ function fingerMove(id, x, y, power, size) {
   if (size !== undefined && Math.abs(size - f.size) > 0.06) f.size += (size - f.size) * 0.3;
 }
 
+// Fingers that have just lifted. The bulge a finger shared with the fingers
+// still down eases away over a moment rather than vanishing on the spot: gone
+// in one step, the skin it held up was slammed down around the remaining
+// fingertip and burst outward.
+const leaving = [];       // { f, pairs: finger still down -> gap when both were first down, age }
+
 function fingerUp(id) {
+  const f = fingers.get(id);
   fingers.delete(id);
+  if (f && fingers.size > 0) {
+    const pairs = new Map();
+    for (const [otherId, other] of fingers) {
+      const gap = f.startGaps.get(otherId);
+      if (gap !== undefined) pairs.set(other, gap);
+    }
+    if (pairs.size > 0) leaving.push({ f, pairs, age: 0 });
+  }
   for (const f of fingers.values()) f.startGaps.delete(id);
   wake();
 }
@@ -952,6 +1015,26 @@ function updateFingers(dt) {
     }
     f.lastX = f.x; f.lastY = f.y;
   }
+  // Fingers that have just lifted keep a place for a moment. They no longer touch
+  // the skin (the negative radius says so); they only mark where the other end of
+  // a fading bulge is.
+  if (fingers.size === 0) leaving.length = 0;
+  const fading = [];
+  for (let k = leaving.length - 1; k >= 0; k--) {
+    const g = leaving[k];
+    g.age += dt;
+    if (g.age >= FEEL.roomTime) { leaving.splice(k, 1); continue; }
+    if (n >= MAX_TOUCHES) continue;
+    const eased = (t) => { t = Math.min(t, 1); return 1 - t * t * (3 - 2 * t); };
+    const left = eased(g.age / FEEL.leaveTime), room = eased(g.age / FEEL.roomTime);
+    // (the let-down comes on as the lift fades and eases off again before this place is given up)
+    a[n].set(Math.min(2 * (1 - left) * room, 1), 0, g.f.x, g.f.y);
+    b[n].set(g.f.depth, left / room, -FEEL.fingerRadius * g.f.size, restHeightAt(g.f.x, g.f.y));
+    push[n].set(0, 0, 0, 0);
+    secondFirmest = Math.max(secondFirmest, Math.min(g.f.press, firmest) * left);
+    fading.push([n, g, room]);
+    n++;
+  }
   for (; n < MAX_TOUCHES; n++) { b[n].set(0, 0, 0, 0); push[n].set(0, 0, 0, 0); }
 
   // How far a second finger has pressed in (eased, so the bulge ahead of a lone
@@ -975,6 +1058,13 @@ function updateFingers(dt) {
       fQ.startGaps.set(idP, gap);
     }
     startGaps[p * MAX_TOUCHES + q] = gap;
+  }
+  // (a bulge shared with a finger that has just lifted: what is left of it)
+  for (const [slot, g, room] of fading) for (let p = 0; p < shown.length; p++) {
+    const fP = shown[p][1], began = g.pairs.get(fP);
+    if (began === undefined) continue;
+    const gap = Math.hypot(g.f.x - fP.x, g.f.y - fP.y);
+    if (began > gap) startGaps[p * MAX_TOUCHES + slot] = gap + (began - gap) * room;
   }
   simUniforms.uRise.value = 0.35 * FEEL.pushSwell;
   simUniforms.uMisc.value.set(FEEL.pressure, FEEL.grip, FEEL.maxSlide, FEEL.inflate);
@@ -1094,6 +1184,9 @@ let mirroring = false;
 
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
+  // With the settings panel lying over the balloon (a phone), a tap on the
+  // balloon beside it puts the panel away, and does nothing else.
+  if (stage.covered) { document.getElementById('tune').classList.remove('open'); return; }
   const x = worldX(e.clientX), y = worldY(e.clientY);
   if (e.pointerType === 'mouse') {
     if (e.button !== 0) return;
@@ -1273,6 +1366,12 @@ const tuneControls = [
   { id: 'pushTravel', label: 'Push distance', hint: 'how far a finger must move for the full bulge', min: 0.03, max: 0.4, ...feel('pushTravel') },
 
   { group: 'Light' },
+  { id: 'lightX', label: 'Light left / right', hint: 'where the light sits across the frame: 0 is the left edge, 1 the right; past those it is outside the frame', min: -0.5, max: 1.5,
+    get: () => FEEL.lightX, set: (v) => { FEEL.lightX = v; aimLights(); } },
+  { id: 'lightY', label: 'Light down / up', hint: '0 is the bottom edge, 1 the top', min: -0.5, max: 1.5,
+    get: () => FEEL.lightY, set: (v) => { FEEL.lightY = v; aimLights(); } },
+  { id: 'lightHeight', label: 'Light height', hint: 'how far in front of the balloon the light is; lower rakes across the skin for deeper shadows and a tighter highlight', min: 0.3, max: 3, log: true,
+    get: () => FEEL.lightHeight, set: (v) => { FEEL.lightHeight = v; aimLights(); } },
   { id: 'tiltLight', label: 'Tilt lighting', hint: 'how far the lights swing as the phone tilts; 0 turns it off', min: 0, max: 3,
     get: () => FEEL.tiltLight, set: (v) => { FEEL.tiltLight = v; aimLights(); } },
 
@@ -1465,6 +1564,7 @@ layout();
 startTilt();
 requestAnimationFrame(frame);
 </script>
+
 
 
 
