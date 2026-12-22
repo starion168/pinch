@@ -49,6 +49,7 @@
   #tune.open { display: block; }
   #tune h2 { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .6; margin: 16px 0 6px; }
   #tune h2:first-of-type { margin-top: 12px; }
+  #tune .version { margin: 10px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; opacity: .8; }
   #tune .hide {
     position: sticky; top: 0; z-index: 1; display: block; width: calc(100% - 46px);
     padding: 9px 6px; background: rgba(90, 50, 25, .97);
@@ -142,7 +143,8 @@ const FEEL = {
   pushSpread: 1.0,       // how much of the way to the frame that swell spreads (1 = all the way)
   pushTravel: 0.12,      // how far a finger must push for most of the swell
   pushSpring: 0.0015,    // how firmly the air raises it
-  drawIn: 0.1,           // how far a bulge between fingers draws skin in past a finger at its edge
+  drawIn: 0.02,          // how far a bulge between fingers draws skin in past a finger at its edge
+                         // (more than the bulge can take up and the spare skin ridges across it)
   bulgeLag: 0.25,        // seconds the gathered-skin lift takes to follow
   inflate: 0.000012,     // how strongly gathered skin balloons outward
   maxSlide: 0.2,         // furthest the skin can be dragged from where it started
@@ -152,7 +154,11 @@ const FEEL = {
 
 // Slider values baked in by the tuning panel's "Save as default" button. They
 // override the numbers above. Keep this on one line: the button rewrites it.
-const SAVED_DEFAULTS = {"stepsPerSecond":1440,"damping":0.08,"thickness":0.3786,"recoverTime":0.05,"airSpring":0.00009972,"tautness":0.0005,"stretch":0.1134,"slideDrag":0.1,"uneven":0,"bend":0.05,"pressDepth":0.14,"fingerRadius":0.04921,"sinkTime":0.06666,"swell":20.77,"pressure":0.000005,"pushSwell":1,"pushSpread":1,"pushTravel":0.2564,"tiltLight":1,"steady":1,"grip":0.0001,"inflate":0.00003,"maxSlide":0.4};
+// Shown at the top of the settings panel, to tell which copy of the app a device
+// has loaded. Raise the number with every change to this file.
+const VERSION = 'Version 35 \u00b7 22 Dec 2026';
+
+const SAVED_DEFAULTS = {"stepsPerSecond":1440,"damping":0.08,"thickness":0.3786,"recoverTime":0.05,"airSpring":0.00009972,"tautness":0.0005,"stretch":0.1134,"slideDrag":0.1,"uneven":0,"bend":0.05,"pressDepth":0.14,"fingerRadius":0.04921,"sinkTime":0.06666,"swell":20.77,"pressure":0.000005,"pushSwell":1,"pushSpread":1,"drawIn":0.02,"pushTravel":0.2564,"tiltLight":1,"steady":1,"grip":0.0001,"inflate":0.00003,"maxSlide":0.4};
 Object.assign(FEEL, SAVED_DEFAULTS);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -182,7 +188,9 @@ const simFragment = /* glsl */`
   uniform float uDrawIn;           // how far a bulge between fingers draws skin in past a finger at its edge
   uniform float uGlide;            // how much of the settling also holds back sideways sliding
   uniform float uUneven;           // how readily the skin's unevenness gives way right now
-  uniform vec3 uPushLimit;         // tallest the swells can stack, how firmly the air raises them, and whether more than one finger is pressing
+  uniform vec3 uPushLimit;         // tallest the swell ahead of a lone finger, how firmly the air raises a swell, and whether more than one finger is pressing
+  uniform float uStartGap[MAX_TOUCHES * MAX_TOUCHES];   // how far apart each two fingers were when both were first down
+  uniform float uRise;             // how tall the skin between two closing fingers stands
   uniform vec2 uSize;        // size of the frame
   uniform vec2 uT;           // how far through this frame's finger travel the step starts and ends
   uniform vec4 uFA[MAX_TOUCHES];   // finger position: start of frame xy, end of frame xy
@@ -276,39 +284,10 @@ const simFragment = /* glsl */`
       // The same push shared over less skin stands taller. What bounds the skin is
       // the frame or another finger pressing in the way; the skin beyond that
       // finger gets only what leaks past it.
-      // The air caught between the two fingers has nowhere to go along the line
-      // joining them, so it is squeezed out sideways: a mound centred midway
-      // between the fingers, spreading well out to either side of that line.
-      float bounded = span, leaked = 1.0, caught = 0.0;
+      float bounded = span, leaked = 1.0;
       for (int j = 0; j < MAX_TOUCHES; j++) {
         if (j == i || uFB[j].z <= 0.0) continue;
         vec2 other = uFA[j].zw - finger;
-        float gap = max(length(other), 1e-4);
-        vec2 toOther = other / gap;
-        float closing = smoothstep(0.1, 0.8, dot(push.xy, toOther));
-        if (closing > 0.0) {
-          vec2 fromMiddle = from - 0.5 * other;
-          float sideways = abs(fromMiddle.x * toOther.y - fromMiddle.y * toOther.x);
-          float lengthways = abs(dot(fromMiddle, toOther));
-          float outTo = min(0.3 + 0.6 * gap, 0.65);                  // how far out to the sides
-          float past = 0.5 * gap + 0.12 + 0.45 * sideways;           // flaring round the fingers further out
-          float s = min(sideways / outTo, 1.0), l = min(lengthways / past, 1.0);
-          float mound = (1.0 - s * s) * (1.0 - l * l);
-          float crowd = 0.3 + 3.0 * exp(-gap / 0.28);
-          float caughtHere = closing * mound * mound * crowd;
-          caught = max(caught, caughtHere);
-          // The mound takes up more skin than the flat patch it rose from. It
-          // takes it along the line of the squeeze: skin at each finger's end of
-          // the mound is drawn toward its middle. A finger moving in brings that
-          // skin with it; a finger holding still has the skin pulled in past it,
-          // so the sheet beyond it is drawn tight and it trails creases too.
-          // (the pull lets go once the skin has come in by uDrawIn, and it leaves
-          // the sides of the mound alone, which should stay a smooth swell)
-          float away = max(length(fromMiddle), 0.02);
-          float cameIn = -dot(movedHere.xy, fromMiddle) / away;
-          float atAnEnd = smoothstep(0.4, 0.9, lengthways / (0.5 * gap)) * (1.0 - l * l) * (1.0 - smoothstep(0.04, 0.2, sideways));
-          drawnIn -= push.z * closing * crowd * atAnEnd * (1.0 - smoothstep(0.5 * uDrawIn, uDrawIn, cameIn)) * fromMiddle / away;
-        }
         float ahead = dot(other, dir);
         if (ahead <= 0.0) continue;
         float inTheWay = 1.0 - smoothstep(0.08, 0.4, abs(other.x * dir.y - other.y * dir.x));
@@ -322,17 +301,57 @@ const simFragment = /* glsl */`
       float cutShort = smoothstep(0.7, 1.0, along) * (1.0 - smoothstep(0.9, 1.0, push.w));
       float shape = rise * (1.0 - cutShort) * mix(1.0, 0.75, min(along, 1.0));
       // One finger alone raises the skin ahead of it. Once a second finger is
-      // pressing, the bulge belongs to the space between the fingers instead:
-      // nothing is raised ahead of a moving finger, only where fingers close in.
+      // pressing, the bulge belongs to the space between the fingers instead
+      // (below): nothing is raised ahead of a moving finger.
       float alone = 1.0 - uPushLimit.z;
-      swellHere += push.z * (alone * fan * shape * crowded * leaked + mix(1.2, 2.2, uPushLimit.z) * caught);
-      firm = max(firm, max(alone * fan, min(caught, 1.0)));
+      swellHere += push.z * alone * fan * shape * crowded * leaked;
+      firm = max(firm, alone * fan);
+    }
+    swellHere = min(swellHere, uPushLimit.x);
+
+    // Two fingers closing on each other. The skin between them has nowhere to go
+    // along the line joining them, so it stands up: a mound centred midway between
+    // the fingers, spreading well out to either side of that line. Its height comes
+    // straight from how far the gap has closed since both fingers were down, shared
+    // over the gap that is left: the air squeezed out of the closed part has only
+    // the remaining part to stand in. So it keeps growing for as long as the fingers
+    // keep closing, faster as the gap gets small, and sinks back as they part.
+    for (int i = 0; i < MAX_TOUCHES; i++) {
+      if (uFB[i].z <= 0.0) continue;
+      for (int j = i + 1; j < MAX_TOUCHES; j++) {
+        if (uFB[j].z <= 0.0) continue;
+        vec2 other = uFA[j].zw - uFA[i].zw;
+        float gap = max(length(other), 1e-4);
+        float closed = uStartGap[i * MAX_TOUCHES + j] - gap;
+        if (closed <= 0.0) continue;
+        vec2 toOther = other / gap;
+        vec2 fromMiddle = here - uFA[i].zw - 0.5 * other;
+        float sideways = abs(fromMiddle.x * toOther.y - fromMiddle.y * toOther.x);
+        float lengthways = abs(dot(fromMiddle, toOther));
+        float outTo = min(0.3 + 0.6 * (gap + closed), 0.65);        // how far out to the sides
+        float past = 0.5 * gap + 0.12 + 0.45 * sideways;            // flaring round the fingers further out
+        float s = min(sideways / outTo, 1.0), l = min(lengthways / past, 1.0);
+        float mound = (1.0 - s * s) * (1.0 - l * l);
+        float rise = uRise * closed / (gap + 0.3);
+        swellHere += rise * mound * mound;
+        firm = max(firm, min(1.5 * mound * mound, 1.0) * smoothstep(0.0, 0.03, closed));
+        // The mound takes up more skin than the flat patch it rose from. It
+        // takes it along the line of the squeeze: skin at each finger's end of
+        // the mound is drawn toward its middle. A finger moving in brings that
+        // skin with it; a finger holding still has the skin pulled in past it,
+        // so the sheet beyond it is drawn tight and it trails creases too.
+        // (the pull lets go once the skin has come in by uDrawIn, and it leaves
+        // the sides of the mound alone, which should stay a smooth swell)
+        float away = max(length(fromMiddle), 0.02);
+        float cameIn = -dot(movedHere.xy, fromMiddle) / away;
+        float atAnEnd = smoothstep(0.4, 0.9, lengthways / (0.5 * gap)) * (1.0 - l * l) * (1.0 - smoothstep(0.04, 0.2, sideways));
+        drawnIn -= rise * atAnEnd * (1.0 - smoothstep(0.5 * uDrawIn, uDrawIn, cameIn)) * fromMiddle / away;
+      }
     }
     // The swell runs right out to the frame and only there rolls down to meet it,
     // the way the resting pillow does.
     vec2 toEdge = min(here, uSize - here);
     swellHere *= smoothstep(0.0, 0.05, toEdge.x) * smoothstep(0.0, 0.05, toEdge.y);
-    swellHere = min(swellHere, uPushLimit.x);
     // The lift stops just short of any fingertip in the way: skin pressed up
     // against a finger would only rub and shiver there.
     float lift = swellHere;
@@ -543,6 +562,8 @@ const simUniforms = {
   uAirDamping: { value: 0 },
   uPush: { value: vec4s() },
   uPushLimit: { value: new THREE.Vector3() },
+  uStartGap: { value: new Float32Array(MAX_TOUCHES * MAX_TOUCHES) },
+  uRise: { value: 0 },
   uUneven: { value: 0 },
   uDrawIn: { value: 0 },
   uGlide: { value: 1 },
@@ -807,7 +828,7 @@ const FINGER_SLACK = 0.005;   // how far a touch may wander before the fingertip
 const PUSH_RELEASE = 0.03;    // how far a finger pulls back before the swell it pushed up has let go
 
 function fingerDown(id, x, y, power = 1, size = 1) {
-  fingers.set(id, { x, y, lastX: x, lastY: y, press: 0, power, size, depth: 0, lastDepth: 0, toX: x, toY: y, pushX: 0, pushY: 0, swellX: 0, swellY: 0, swell: 0 });
+  fingers.set(id, { x, y, lastX: x, lastY: y, press: 0, power, size, depth: 0, lastDepth: 0, toX: x, toY: y, pushX: 0, pushY: 0, swellX: 0, swellY: 0, swell: 0, startGaps: new Map() });
   wake();
 }
 
@@ -828,6 +849,7 @@ function fingerMove(id, x, y, power, size) {
 
 function fingerUp(id) {
   fingers.delete(id);
+  for (const f of fingers.values()) f.startGaps.delete(id);
   wake();
 }
 
@@ -839,7 +861,9 @@ function updateFingers(dt) {
   const a = simUniforms.uFA.value, b = simUniforms.uFB.value, push = simUniforms.uPush.value;
   const swellEase = 1 - Math.exp(-dt / 0.15);
   let n = 0, sinking = 0, firmest = 0, secondFirmest = 0;
-  for (const f of fingers.values()) {
+  const shown = [];
+  for (const [id, f] of fingers) {
+    if (n < MAX_TOUCHES) shown.push([id, f]);
     sinking = Math.max(sinking, 1 - f.press);
     f.press += (1 - f.press) * sink;
     if (f.press > firmest) { secondFirmest = firmest; firmest = f.press; }
@@ -899,6 +923,21 @@ function updateFingers(dt) {
   simUniforms.uUneven.value = FEEL.uneven * sinking;
   simUniforms.uGlide.value = FEEL.slideDrag;
   simUniforms.uDrawIn.value = FEEL.drawIn;
+  // How far apart each two fingers were when both were first down: the skin
+  // between them bulges by how much closer they have come since.
+  const startGaps = simUniforms.uStartGap.value;
+  startGaps.fill(0);
+  for (let p = 0; p < shown.length; p++) for (let q = p + 1; q < shown.length; q++) {
+    const [idP, fP] = shown[p], [idQ, fQ] = shown[q];
+    let gap = fP.startGaps.get(idQ);
+    if (gap === undefined) {
+      gap = Math.hypot(fQ.x - fP.x, fQ.y - fP.y);
+      fP.startGaps.set(idQ, gap);
+      fQ.startGaps.set(idP, gap);
+    }
+    startGaps[p * MAX_TOUCHES + q] = gap;
+  }
+  simUniforms.uRise.value = 0.35 * FEEL.pushSwell;
   simUniforms.uMisc.value.set(FEEL.pressure, FEEL.grip, FEEL.maxSlide, FEEL.inflate);
 }
 
@@ -1191,7 +1230,7 @@ const tuneControls = [
   { group: 'Push' },
   { id: 'pushSwell', label: 'Push swell', hint: 'height of the bulge ahead of a moving finger', min: 0, max: 2.5, ...feel('pushSwell') },
   { id: 'pushSpread', label: 'Push swell spread', hint: 'how much of the way to the edge it spreads; 1 is all the way', min: 0.15, max: 1, ...feel('pushSpread') },
-  { id: 'drawIn', label: 'Bulge draw-in', hint: 'how far a bulge between fingers pulls skin in past a still finger, creasing the skin beyond it', min: 0, max: 0.2, ...feel('drawIn') },
+  { id: 'drawIn', label: 'Bulge draw-in', hint: 'how far a bulge between fingers pulls skin in past a still finger; too much and the bulge itself ridges', min: 0, max: 0.2, ...feel('drawIn') },
   { id: 'pushTravel', label: 'Push distance', hint: 'how far a finger must move for the full bulge', min: 0.03, max: 0.4, ...feel('pushTravel') },
 
   { group: 'Light' },
@@ -1232,6 +1271,10 @@ function buildTunePanel() {
   hide.textContent = 'Hide controls';
   hide.addEventListener('click', () => tunePanel.classList.remove('open'));
   tunePanel.appendChild(hide);
+  const version = document.createElement('div');
+  version.className = 'version';
+  version.textContent = VERSION;
+  tunePanel.appendChild(version);
   for (const c of tuneControls) {
     if (c.group) {
       const h = document.createElement('h2');
@@ -1260,7 +1303,7 @@ function buildTunePanel() {
     input.addEventListener('input', () => {
       c.set(fromSlider(c, +input.value));
       val.textContent = fmt(c.get());
-      try { localStorage.setItem(TUNE_KEY, JSON.stringify(tuneValues())); } catch (err) { /* private mode */ }
+      try { localStorage.setItem(TUNE_KEY, JSON.stringify({ madeFor: JSON.stringify(tuneDefaults), values: tuneValues() })); } catch (err) { /* private mode */ }
       wake();
     });
     label.appendChild(input);
@@ -1304,9 +1347,15 @@ function buildTunePanel() {
   });
   tunePanel.append(buttons, save, note, box);
 
+  // Slider positions are remembered between visits, but only for the defaults
+  // they were set against. When this file's defaults change (a new version, or
+  // Save as default), the file wins and what was remembered is dropped: stale
+  // positions would otherwise hide the new defaults on every device.
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(TUNE_KEY)); } catch (err) { /* nothing saved */ }
-  applyTune(saved || tuneDefaults);
+  const current = saved && saved.madeFor === JSON.stringify(tuneDefaults) && saved.values;
+  if (saved && !current) { try { localStorage.removeItem(TUNE_KEY); } catch (err) { /* private mode */ } }
+  applyTune(current || tuneDefaults);
 }
 
 // This page's own source, with the current slider values written in as the defaults.
