@@ -94,6 +94,7 @@ const GRID_SHORT_SIDE = 192;       // skin points across the short side; creases
 const MAX_SUBSTEPS_PER_FRAME = 24; // cap after a hitch, so one slow frame can't snowball
 const MAX_PIXEL_RATIO = 2;
 const MAX_TOUCHES = 6;
+const MAX_PAIRS = 4;               // pairs of fingers that can raise a swell between them at once
 const GATHER_BLOCK = 8;            // skin points per side of each patch used to measure gathering
 
 // The resting pillow.
@@ -125,8 +126,14 @@ const FEEL = {
   fingerRadius: 0.085,   // roundness of the fingertip (bigger is blunter)
   sinkTime: 0.11,        // seconds for a finger to sink in
   grip: 0.0006,          // friction between finger and skin: high drags the skin inward as a finger sinks
+  pinchBulge: 1.0,       // height of the swell between two fingers closing on each other (1 = takes up all the slack)
+  pinchWidth: 0.6,       // how wide that swell is, as a fraction of the gap between the fingers
+  pinchSpring: 0.0015,   // how firmly the air pushes it up
+  bulgeLag: 0.25,        // seconds the gathered-skin lift takes to follow
   inflate: 0.000012,     // how strongly gathered skin balloons outward
   maxSlide: 0.2,         // furthest the skin can be dragged from where it started
+
+  tiltLight: 1.0,        // how far the lights swing as the phone tilts (0 = lights fixed, 1 = true to life)
 };
 
 // Slider values baked in by the tuning panel's "Save as default" button. They
@@ -147,6 +154,7 @@ const passVertex = /* glsl */`
 const simFragment = /* glsl */`
   #define MAX_TOUCHES ${MAX_TOUCHES}
   #define GATHER_BLOCK ${GATHER_BLOCK}
+  #define MAX_PAIRS ${MAX_PAIRS}
   uniform sampler2D uCur;    // displacement now
   uniform sampler2D uPrev;   // displacement one step ago
   uniform sampler2D uRest;   // resting position
@@ -157,6 +165,8 @@ const simFragment = /* glsl */`
   uniform sampler2D uGather; // coarse map of how much the skin is gathered (+) or stretched (-)
   uniform sampler2D uMean;   // one texel: how much air the skin has displaced
   uniform float uAirDamping;
+  uniform vec4 uPairA[MAX_PAIRS];  // two fingers closing on each other: first xy, second xy
+  uniform vec3 uPairB[MAX_PAIRS];  // the swell between them: height, half width, spring
   uniform vec2 uSize;        // size of the frame
   uniform vec2 uT;           // how far through this frame's finger travel the step starts and ends
   uniform vec4 uFA[MAX_TOUCHES];   // finger position: start of frame xy, end of frame xy
@@ -198,11 +208,35 @@ const simFragment = /* glsl */`
     // balloons it outward; skin stretched thin is drawn down a little. The amount
     // gathered is measured over broad patches, so this lifts a whole gathered
     // region and never pushes on one crease at a time.
-    float gathered = texture2D(uGather, vec2(p) / (float(GATHER_BLOCK) * vec2(textureSize(uGather, 0)))).r;
+    vec2 patchAt = vec2(p) / float(GATHER_BLOCK) - 0.5;
+    ivec2 cellAt = ivec2(floor(patchAt)), lastPatch = textureSize(uGather, 0) - 1;
+    vec2 blend = patchAt - vec2(cellAt);
+    float gathered = mix(
+      mix(texelFetch(uGather, clamp(cellAt, ivec2(0), lastPatch), 0).r, texelFetch(uGather, clamp(cellAt + E, ivec2(0), lastPatch), 0).r, blend.x),
+      mix(texelFetch(uGather, clamp(cellAt + N, ivec2(0), lastPatch), 0).r, texelFetch(uGather, clamp(cellAt + E + N, ivec2(0), lastPatch), 0).r, blend.x),
+      blend.y);
     // (not in the band where the skin rolls under the frame, which is held down)
     vec2 fromFrame = min(restHere.xy, uSize - restHere.xy);
     float free = smoothstep(0.03, 0.22, min(fromFrame.x, fromFrame.y));
     force.z += uMisc.w * free * clamp(gathered, -0.3, 0.6);
+    // Two fingers closing on each other leave slack skin between them. The air
+    // lifts that slack into one arch; its height comes from how far they have closed.
+    float swellHere = 0.0;
+    for (int i = 0; i < MAX_PAIRS; i++) {
+      vec3 shape = uPairB[i];   // arch height, half width, spring
+      if (shape.x <= 0.0) continue;
+      vec4 ends = uPairA[i];
+      vec2 along = ends.zw - ends.xy;
+      float len = max(length(along), 1e-4);
+      vec2 rel = restHere.xy + movedHere.xy - ends.xy;
+      float t = dot(rel, along) / (len * len);
+      if (t <= 0.0 || t >= 1.0) continue;
+      float side = (rel.x * along.y - rel.y * along.x) / len;
+      float arch = sin(3.14159265 * t);
+      float target = shape.x * arch * arch * exp(-side * side / (shape.y * shape.y));
+      swellHere = max(swellHere, target);
+      force.z += shape.z * max(target - movedHere.z, 0.0);
+    }
     // a whisper of unevenness, so a perfectly symmetric press still picks somewhere to crease
     force.z += (fract(sin(dot(vec2(p), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 4e-9;
 
@@ -224,7 +258,11 @@ const simFragment = /* glsl */`
       vec4 fa = uFA[i];
       vec2 centre = mix(fa.xy, fa.zw, uT.y);
       vec2 off = pos.xy - centre;
-      float ceiling = fb.w - mix(fb.x, fb.y, uT.y) + dot(off, off) / (2.0 * fb.z);
+      float reach = dot(off, off);
+      float ceiling = fb.w - mix(fb.x, fb.y, uT.y) + reach / (2.0 * fb.z);
+      // The broad flank of this shape stands in for skin pulled taut around the
+      // fingertip. Where a pinch swell is rising, that flank gives way to it.
+      if (reach > fb.z * fb.z) ceiling += 4.0 * swellHere;
       if (pos.z > ceiling) {
         pos.z = ceiling;
         vec2 carried = (fa.zw - fa.xy) * (uT.y - uT.x);
@@ -240,11 +278,13 @@ const simFragment = /* glsl */`
   }
 `;
 
-// How much skin has slid into (or out of) each coarse patch: the net sideways
-// movement across the patch's four edges.
+// For each coarse patch of skin: how much skin has slid into (or out of) it (the net
+// sideways movement across its four edges).
 const gatherFragment = /* glsl */`
   #define GATHER_BLOCK ${GATHER_BLOCK}
   uniform sampler2D uCur;
+  uniform sampler2D uOld;    // this map, one update ago
+  uniform float uEase;
   uniform vec2 uGrid;
   uniform vec2 uSize;
   void main() {
@@ -256,7 +296,9 @@ const gatherFragment = /* glsl */`
     for (int i = lo.x; i <= hi.x; i++) acrossY += texelFetch(uCur, ivec2(i, hi.y), 0).y - texelFetch(uCur, ivec2(i, lo.y), 0).y;
     vec2 span = max(vec2(hi - lo), vec2(1.0));
     float spread = acrossX / (span.y + 1.0) / (span.x * cell.x) + acrossY / (span.x + 1.0) / (span.y * cell.y);
-    gl_FragColor = vec4(-spread);
+    // Eased in over time: the skin settles against a steady picture of where it is
+    // gathered, instead of chasing its own movement.
+    gl_FragColor = vec4(mix(texelFetch(uOld, ivec2(gl_FragCoord.xy), 0).r, -spread, uEase), 0.0, 0.0, 1.0);
   }
 `;
 
@@ -386,6 +428,8 @@ const vec4s = () => Array.from({ length: MAX_TOUCHES }, () => new THREE.Vector4(
 const simUniforms = {
   uCur: { value: null }, uPrev: { value: null }, uRest: { value: null }, uMean: { value: null }, uGather: { value: null },
   uAirDamping: { value: 0 },
+  uPairA: { value: Array.from({ length: MAX_PAIRS }, () => new THREE.Vector4()) },
+  uPairB: { value: Array.from({ length: MAX_PAIRS }, () => new THREE.Vector3()) },
   uGrid: { value: new THREE.Vector2(2, 2) },
   uK: { value: new THREE.Vector4() },
   uDyn: { value: new THREE.Vector4() },
@@ -395,7 +439,7 @@ const simUniforms = {
   uFA: { value: vec4s() },
   uFB: { value: vec4s() },
 };
-const gatherUniforms = { uCur: { value: null }, uGrid: simUniforms.uGrid, uSize: simUniforms.uSize };
+const gatherUniforms = { uCur: { value: null }, uOld: { value: null }, uEase: { value: 1 }, uGrid: simUniforms.uGrid, uSize: simUniforms.uSize };
 const meanUniforms = { uCur: { value: null }, uPrev: { value: null }, uGrid: simUniforms.uGrid, uSwell: { value: 1 } };
 const normalUniforms = { uCur: { value: null }, uRest: simUniforms.uRest, uGrid: simUniforms.uGrid };
 
@@ -444,7 +488,8 @@ let NX = 0, NY = 0;
 let WX = 1, WY = 1, shortPx = 1;
 let mesh = null;
 let state = [];          // three textures cycled as: previous step, current step, next step
-let normalTarget = null, meanTarget = null, gatherTarget = null;
+let normalTarget = null, meanTarget = null;
+let gather = [];         // two copies of the coarse gathering map: the latest, and the one being written
 
 // Height of the untouched pillow above the frame.
 function restHeightAt(x, y) {
@@ -469,8 +514,9 @@ function layout() {
   camera.updateProjectionMatrix();
   uniforms.uSize.value.set(WX, WY);
   simUniforms.uSize.value.set(WX, WY);
-  uniforms.uLamp.value.set(WX + 0.045, WY - 0.029, 1.27);
-  uniforms.uLamp2.value.set(WX - 0.29, WY - 0.70, 0.90);
+  lampRest.set(WX + 0.045, WY - 0.029, 1.27);
+  lamp2Rest.set(WX - 0.29, WY - 0.70, 0.90);
+  aimLights();
 
   if (WY >= WX) { NX = GRID_SHORT_SIDE; NY = Math.round((NX - 1) * WY / WX) + 1; }
   else { NY = GRID_SHORT_SIDE; NX = Math.round((NY - 1) * WX / WY) + 1; }
@@ -509,7 +555,7 @@ function layout() {
   for (const t of state) t.dispose();
   if (normalTarget) normalTarget.dispose();
   if (meanTarget) meanTarget.dispose();
-  if (gatherTarget) gatherTarget.dispose();
+  for (const t of gather) t.dispose();
   const options = { format: THREE.RGBAFormat, depthBuffer: false, stencilBuffer: false };
   state = [0, 1, 2].map(() => new THREE.WebGLRenderTarget(NX, NY, {
     ...options, type: simType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter }));
@@ -518,15 +564,91 @@ function layout() {
   meanTarget = new THREE.WebGLRenderTarget(1, 1, {
     ...options, type: simType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
   simUniforms.uMean.value = meanTarget.texture;
-  gatherTarget = new THREE.WebGLRenderTarget(Math.ceil((NX - 1) / GATHER_BLOCK), Math.ceil((NY - 1) / GATHER_BLOCK), {
-    ...options, type: THREE.HalfFloatType, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
-  simUniforms.uGather.value = gatherTarget.texture;
+  gather = [0, 1].map(() => new THREE.WebGLRenderTarget(Math.ceil((NX - 1) / GATHER_BLOCK), Math.ceil((NY - 1) / GATHER_BLOCK), {
+    ...options, type: simType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter }));
+  simUniforms.uGather.value = gather[0].texture;
   renderer.setClearColor(0x000000, 0);
-  for (const t of [...state, meanTarget, gatherTarget]) { renderer.setRenderTarget(t); renderer.clear(); }
+  for (const t of [...state, meanTarget, ...gather]) { renderer.setRenderTarget(t); renderer.clear(); }
   renderer.setRenderTarget(null);
 
   fingers.clear();
+  pairs.length = 0;
   wake();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lights that stay put in the room: tilt the phone and they swing across the skin.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const keyRest = uniforms.uKeyDir.value.clone();
+const lampRest = new THREE.Vector3(), lamp2Rest = new THREE.Vector3();
+const tilt = { x: 0, y: 0, goalX: 0, goalY: 0, restBeta: null, restGamma: 0, lastTime: 0 };   // degrees
+let lightsMoved = false;
+
+// Turns a direction or position the opposite way to the phone's tilt.
+function untilt(v, ax, ay) {
+  const y = v.y * Math.cos(ax) + v.z * Math.sin(ax), z = -v.y * Math.sin(ax) + v.z * Math.cos(ax);
+  v.set(v.x * Math.cos(ay) - z * Math.sin(ay), y, v.x * Math.sin(ay) + z * Math.cos(ay));
+  return v;
+}
+
+function aimLights() {
+  const ax = tilt.x * FEEL.tiltLight * Math.PI / 180, ay = tilt.y * FEEL.tiltLight * Math.PI / 180;
+  const centre = new THREE.Vector3(WX / 2, WY / 2, 0);
+  untilt(uniforms.uKeyDir.value.copy(keyRest), ax, ay);
+  untilt(uniforms.uLamp.value.copy(lampRest).sub(centre), ax, ay).add(centre);
+  untilt(uniforms.uLamp2.value.copy(lamp2Rest).sub(centre), ax, ay).add(centre);
+  // keep the lights in front of the skin however far the phone is tipped
+  uniforms.uKeyDir.value.z = Math.max(uniforms.uKeyDir.value.z, 0.25);
+  uniforms.uKeyDir.value.normalize();
+  uniforms.uLamp.value.z = Math.max(uniforms.uLamp.value.z, 0.35);
+  uniforms.uLamp2.value.z = Math.max(uniforms.uLamp2.value.z, 0.35);
+  lightsMoved = true;
+}
+
+// Ease toward the latest tilt reading, once per frame.
+function updateTilt(dt) {
+  const ease = 1 - Math.exp(-dt / 0.12);
+  const dx = (tilt.goalX - tilt.x) * ease, dy = (tilt.goalY - tilt.y) * ease;
+  if (Math.abs(tilt.goalX - tilt.x) + Math.abs(tilt.goalY - tilt.y) < 0.02) return;
+  tilt.x += dx; tilt.y += dy;
+  aimLights();
+}
+
+function onOrientation(e) {
+  if (e.beta === null || e.gamma === null) return;
+  const now = performance.now();
+  if (tilt.restBeta === null) { tilt.restBeta = e.beta; tilt.restGamma = e.gamma; tilt.lastTime = now; }
+  // However the phone is being held slowly becomes the new neutral.
+  const drift = 1 - Math.exp(-(now - tilt.lastTime) / 20000);
+  tilt.lastTime = now;
+  tilt.restBeta += (e.beta - tilt.restBeta) * drift;
+  tilt.restGamma += (e.gamma - tilt.restGamma) * drift;
+  const clamp = (v) => Math.min(Math.max(v, -45), 45);
+  const b = clamp(e.beta - tilt.restBeta), g = clamp(e.gamma - tilt.restGamma);
+  // The readings follow the phone's body; turn them to follow the screen when it is held sideways.
+  const turn = ((screen.orientation && screen.orientation.angle) || 0) % 360;
+  if (turn === 90) { tilt.goalX = -g; tilt.goalY = b; }
+  else if (turn === 270) { tilt.goalX = g; tilt.goalY = -b; }
+  else if (turn === 180) { tilt.goalX = -b; tilt.goalY = -g; }
+  else { tilt.goalX = b; tilt.goalY = g; }
+}
+
+// iPhones only hand over tilt readings after the user agrees, and only ask on a tap.
+function startTilt() {
+  const Sensor = window.DeviceOrientationEvent;
+  if (!Sensor) return;
+  if (typeof Sensor.requestPermission === 'function') {
+    const ask = () => {
+      Sensor.requestPermission().then((answer) => {
+        if (answer === 'granted') window.addEventListener('deviceorientation', onOrientation);
+      }).catch(() => { /* asked outside a tap, or refused: the lights just stay still */ });
+    };
+    window.addEventListener('touchend', ask, { once: true });
+    window.addEventListener('click', ask, { once: true });
+  } else {
+    window.addEventListener('deviceorientation', onOrientation);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -534,8 +656,12 @@ function layout() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const fingers = new Map();   // pointer id -> finger
+const pairs = [];            // every two fingers down together, and how far apart they started
 
 function fingerDown(id, x, y, power = 1, size = 1) {
+  for (const [otherId, other] of fingers) {
+    pairs.push({ a: otherId, b: id, start: Math.hypot(other.x - x, other.y - y), height: 0 });
+  }
   fingers.set(id, { x, y, lastX: x, lastY: y, press: 0, power, size, depth: 0, lastDepth: 0 });
   wake();
 }
@@ -550,6 +676,7 @@ function fingerMove(id, x, y, power, size) {
 
 function fingerUp(id) {
   fingers.delete(id);
+  for (let i = pairs.length - 1; i >= 0; i--) if (pairs[i].a === id || pairs[i].b === id) pairs.splice(i, 1);
   wake();
 }
 
@@ -572,6 +699,28 @@ function updateFingers(dt) {
     f.lastX = f.x; f.lastY = f.y;
   }
   for (; n < MAX_TOUCHES; n++) b[n].set(0, 0, 0, 0);
+
+  // The swell between each two fingers that have closed in on each other. Skin of
+  // length `closed` now has to fit in a shorter gap; as one arch over that gap it
+  // stands about sqrt(3/8 * gap * closed) high.
+  const pa = simUniforms.uPairA.value, pb = simUniforms.uPairB.value;
+  const ease = 1 - Math.exp(-dt / 0.15);
+  let k = 0;
+  for (const pair of pairs) {
+    const f = fingers.get(pair.a), g = fingers.get(pair.b);
+    if (!f || !g) continue;
+    const apart = Math.hypot(f.x - g.x, f.y - g.y);
+    const closed = Math.max(pair.start - apart, 0);
+    const gap = Math.max(apart - 0.05 * (f.size + g.size), 0.02);   // less the fingertips themselves
+    const goal = Math.min(Math.sqrt(0.375 * gap * closed) * FEEL.pinchBulge, 0.16);
+    pair.height += (goal - pair.height) * ease;
+    if (k < MAX_PAIRS && pair.height > 0.0005) {
+      pa[k].set(f.x, f.y, g.x, g.y);
+      pb[k].set(pair.height, Math.max(apart * 0.5 * FEEL.pinchWidth, 0.03), FEEL.pinchSpring);
+      k++;
+    }
+  }
+  for (; k < MAX_PAIRS; k++) pb[k].set(0, 0, 0);
   simUniforms.uMisc.value.set(FEEL.pressure, FEEL.grip, FEEL.maxSlide, FEEL.inflate);
 }
 
@@ -593,6 +742,7 @@ function tick(dt) {
   const taut = FEEL.restTautness + (FEEL.tautness - FEEL.restTautness) * held;
   const slide = FEEL.restSlideSpring + (FEEL.slideSpring - FEEL.restSlideSpring) * held;
   meanUniforms.uSwell.value = FEEL.swell;
+
   simUniforms.uAirDamping.value = 1.4 * Math.sqrt(FEEL.pressure);
   simUniforms.uK.value.set(FEEL.stretch, FEEL.stretch * FEEL.shear, FEEL.bend, taut);
   simUniforms.uDyn.value.set(FEEL.damping, FEEL.thickness, FEEL.airSpring, slide);
@@ -607,7 +757,12 @@ function tick(dt) {
       meanUniforms.uCur.value = gatherUniforms.uCur.value = state[1].texture;
       meanUniforms.uPrev.value = state[0].texture;
       runPass(meanMaterial, meanTarget);
-      runPass(gatherMaterial, gatherTarget);
+      gatherUniforms.uOld.value = gather[0].texture;
+      gatherUniforms.uEase.value = 1 - Math.exp(-4 / (FEEL.stepsPerSecond * FEEL.bulgeLag));
+      simUniforms.uGather.value = null;   // not read by this pass; avoids reading the map being written
+      runPass(gatherMaterial, gather[1]);
+      gather.reverse();
+      simUniforms.uGather.value = gather[0].texture;
     }
     simUniforms.uPrev.value = state[0].texture;
     simUniforms.uCur.value = state[1].texture;
@@ -644,7 +799,10 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - lastTime) / 1000, 0.05);
   lastTime = now;
+  updateTilt(dt);
   if (awake) tick(dt);
+  else if (lightsMoved) { renderer.setRenderTarget(null); renderer.render(scene, camera); }   // skin is asleep: just relight it
+  lightsMoved = false;
   fpsFrames++;
   if (now - fpsSince >= 500) {
     if (showFps) {
@@ -745,6 +903,14 @@ window.addEventListener('resize', () => {
 window.balloon = {
   FEEL, SHAPE, uniforms, material, fingers, renderer,
   bakedSource: () => bakedSource(),
+  // The coarse patches (gathered, -, -, -), read back from the GPU. For checks only.
+  readGather() {
+    const w = gather[0].width, h = gather[0].height, out = new Float32Array(w * h * 4);
+    if (simType === THREE.FloatType) renderer.readRenderTargetPixels(gather[0], 0, 0, w, h, out);
+    return { data: out, w, h };
+  },
+  // pretend the phone is tilted: degrees top-toward-you, degrees right-edge-down
+  tilt: (x, y) => { tilt.goalX = x; tilt.goalY = y; },
   down: (id, nx, ny, power = 1, size = 1) => fingerDown(id, nx * WX, (1 - ny) * WY, power, size),
   move: (id, nx, ny) => { fingerMove(id, nx * WX, (1 - ny) * WY); wake(); },
   up: (id) => fingerUp(id),
@@ -766,7 +932,7 @@ window.balloon = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const tunePanel = document.getElementById('tune');
-const TUNE_KEY = 'pinch-tune-v7';
+const TUNE_KEY = 'pinch-tune-v10';
 
 // Each control: id, label, hint, min, max. "log" sliders cover a wide range evenly.
 const feel = (key) => ({ get: () => FEEL[key], set: (v) => { FEEL[key] = v; } });
@@ -790,9 +956,16 @@ const tuneControls = [
   { id: 'swell', label: 'Inflation', hint: 'how hard the whole skin pushes out toward you when pressed; high pulls the creases flat', min: 1, max: 40, ...feel('swell') },
   { id: 'pressure', label: 'Air pressure', hint: 'how firmly the air pushes the rest out when you press in', min: 0.000005, max: 0.001, log: true, ...feel('pressure') },
 
+  { id: 'pinchBulge', label: 'Pinch swell', hint: 'height of the bulge between two fingers squeezed together', min: 0, max: 2, ...feel('pinchBulge') },
+  { id: 'pinchWidth', label: 'Pinch swell width', min: 0.2, max: 1.5, ...feel('pinchWidth') },
+
+  { group: 'Light' },
+  { id: 'tiltLight', label: 'Tilt lighting', hint: 'how far the lights swing as the phone tilts; 0 turns it off', min: 0, max: 3,
+    get: () => FEEL.tiltLight, set: (v) => { FEEL.tiltLight = v; aimLights(); } },
+
   { group: 'Drag' },
   { id: 'grip', label: 'Finger grip', hint: 'how firmly a finger drags the skin; high pulls the skin in on a press', min: 0.0001, max: 0.02, log: true, ...feel('grip') },
-  { id: 'inflate', label: 'Pinch bulge', hint: 'how much gathered skin balloons out; too high and it never settles', min: 0, max: 0.00003, ...feel('inflate') },
+  { id: 'inflate', label: 'Gathered lift', hint: 'how much any gathered skin balloons out; too high and it never settles', min: 0, max: 0.00003, ...feel('inflate') },
   { id: 'maxSlide', label: 'Slide limit', hint: 'furthest the skin can be dragged', min: 0.03, max: 0.4, ...feel('maxSlide') },
 ];
 
@@ -951,6 +1124,7 @@ document.getElementById('tuneBtn').addEventListener('click', () => tunePanel.cla
 buildTunePanel();
 
 layout();
+startTilt();
 requestAnimationFrame(frame);
 </script>
 
