@@ -145,6 +145,7 @@ const FEEL = {
   pushSpring: 0.0015,    // how firmly the air raises it
   drawIn: 0.02,          // how far a bulge between fingers draws skin in past a finger at its edge
                          // (more than the bulge can take up and the spare skin ridges across it)
+  bulgeTaut: 0.1,        // how taut the air pulls the skin of a bulge: rounds its top and irons out ridges on it
   bulgeLag: 0.25,        // seconds the gathered-skin lift takes to follow
   inflate: 0.000012,     // how strongly gathered skin balloons outward
   maxSlide: 0.2,         // furthest the skin can be dragged from where it started
@@ -156,7 +157,7 @@ const FEEL = {
 // override the numbers above. Keep this on one line: the button rewrites it.
 // Shown at the top of the settings panel, to tell which copy of the app a device
 // has loaded. Raise the number with every change to this file.
-const VERSION = 'Version 35 \u00b7 22 Dec 2026';
+const VERSION = 'Version 36 \u00b7 22 Dec 2026';
 
 const SAVED_DEFAULTS = {"stepsPerSecond":1440,"damping":0.08,"thickness":0.3786,"recoverTime":0.05,"airSpring":0.00009972,"tautness":0.0005,"stretch":0.1134,"slideDrag":0.1,"uneven":0,"bend":0.05,"pressDepth":0.14,"fingerRadius":0.04921,"sinkTime":0.06666,"swell":20.77,"pressure":0.000005,"pushSwell":1,"pushSpread":1,"drawIn":0.02,"pushTravel":0.2564,"tiltLight":1,"steady":1,"grip":0.0001,"inflate":0.00003,"maxSlide":0.4};
 Object.assign(FEEL, SAVED_DEFAULTS);
@@ -185,6 +186,7 @@ const simFragment = /* glsl */`
   uniform sampler2D uMean;   // one texel: how much air the skin has displaced
   uniform float uAirDamping;
   uniform vec4 uPush[MAX_TOUCHES]; // the swell each finger pushes ahead of itself
+  uniform float uBulgeTaut;        // how taut the air pulls the skin of a bulge
   uniform float uDrawIn;           // how far a bulge between fingers draws skin in past a finger at its edge
   uniform float uGlide;            // how much of the settling also holds back sideways sliding
   uniform float uUneven;           // how readily the skin's unevenness gives way right now
@@ -363,6 +365,12 @@ const simFragment = /* glsl */`
     }
     // (at the faded sides the air only half holds the skin, so the creases there are shallower, not gone)
     force.z += uPushLimit.y * firm * max(lift - movedHere.z, 0.0);
+    // Air pressing out on a bulge pulls its skin taut, so the bulge is rounded
+    // over the top and small ridges on it are ironed flat. (Without this the
+    // top stood up as a narrow crest, which the light caught as a thin bright
+    // band with a hard edge.)
+    float level = 0.25 * (texelFetch(uCur, p + E, 0).z + texelFetch(uCur, p - E, 0).z + texelFetch(uCur, p + N, 0).z + texelFetch(uCur, p - N, 0).z);
+    force.z += uBulgeTaut * firm * (level - movedHere.z);
     force.xy += 5e-4 * drawnIn;
     // No skin is perfectly even. As a finger sinks in and squeezes the skin
     // sideways, its slight unevenness is what gives way first, so folds start as
@@ -495,6 +503,8 @@ const skinFragment = /* glsl */`
   uniform vec3 uLamp;      // soft lamp that makes the big highlight
   uniform vec3 uLamp2;     // faint fill streak
   uniform vec4 uGloss;     // lamp: broad exponent, broad gain, tight exponent, tight gain
+  uniform float uSoften;   // how much the lamp's highlight spreads on tightly curved, raised skin
+  uniform vec2 uGrid;
   uniform vec2 uFill;      // fill: exponent, gain
   uniform float uStops[6]; // key light levels, darkest to brightest...
   uniform vec3 uCols[6];   // ...and the skin colour at each
@@ -503,21 +513,38 @@ const skinFragment = /* glsl */`
   uniform vec3 uGlow;
   uniform vec2 uTuck;      // edge occlusion: width, darkness
 
+  // How fast the ramp is changing as it passes through one of its colours.
+  vec3 rampPace(int k) {
+    if (k <= 0 || k >= 5) return vec3(0.0);
+    return (uCols[k + 1] - uCols[k - 1]) / (uStops[k + 1] - uStops[k - 1]);
+  }
+
   void main() {
     vec4 surface = texture2D(uNormal, vUv);
     vec3 N = normalize(surface.xyz);
     float lift = surface.a;
     const vec3 V = vec3(0.0, 0.0, 1.0);
 
-    // Key light, mapped onto a rust -> orange -> bright orange ramp.
+    // Key light, mapped onto a rust -> orange -> bright orange ramp. The ramp
+    // is a smooth curve through its colours: joined by straight lines it changed
+    // pace abruptly at each one, and on a steep bulge that showed as a hard-edged
+    // band where the skin turned away from the light.
     float lit = dot(N, uKeyDir);
-    vec3 col = uCols[0];
+    vec3 col = lit < uStops[0] ? uCols[0] : uCols[5];
     for (int i = 1; i < 6; i++) {
-      col = mix(col, uCols[i], clamp((lit - uStops[i - 1]) / (uStops[i] - uStops[i - 1]), 0.0, 1.0));
+      if (lit < uStops[i - 1] || lit >= uStops[i]) continue;
+      float width = uStops[i] - uStops[i - 1];
+      float t = (lit - uStops[i - 1]) / width, t2 = t * t, t3 = t2 * t;
+      col = (2.0 * t3 - 3.0 * t2 + 1.0) * uCols[i - 1] + (t3 - 2.0 * t2 + t) * width * rampPace(i - 1)
+          + (3.0 * t2 - 2.0 * t3) * uCols[i] + (t3 - t2) * width * rampPace(i);
     }
+    col = clamp(col, 0.0, 1.0);
 
     // Skin pushed out glows warmer; skin pressed into a hollow goes deeper.
-    col = mix(col, uGlow, clamp(max(lift, 0.0) * 3.0, 0.0, 0.28));
+    // (the glow levels off gradually with height: cut off at a set height it
+    // drew a hard-edged lighter band round the foot of any tall bulge)
+    float raised = max(lift, 0.0);
+    col = mix(col, uGlow, 0.28 * raised * raised / (raised * raised + 0.0036));
     float sunk = smoothstep(0.0, 0.085, -lift);
     col *= mix(vec3(1.0), vec3(0.62, 0.50, 0.44), sunk);
 
@@ -526,7 +553,16 @@ const skinFragment = /* glsl */`
     float nh2 = max(dot(N, normalize(normalize(uLamp2 - vWorld) + V)), 0.0);
     col = mix(col, uBright, clamp(pow(nh2, uFill.x) * uFill.y * open, 0.0, 1.0));
     float nh = max(dot(N, normalize(normalize(uLamp - vWorld) + V)), 0.0);
-    float sheen = pow(nh, uGloss.x) * uGloss.y + pow(nh, uGloss.z) * uGloss.w;
+    // A bulge that stands tall between close fingers curves so tightly that the
+    // lamp's highlight shrank to a thin bright line along it, with a hard edge.
+    // Skin blown out that far is stretched thin and scatters the light, so
+    // there the highlight spreads wide and soft instead. (Only on raised skin:
+    // creases and the hollows under fingers keep their crisp glints.)
+    vec2 span = 2.0 / uGrid;
+    vec3 turnX = texture2D(uNormal, vUv + vec2(span.x, 0.0)).xyz - texture2D(uNormal, vUv - vec2(span.x, 0.0)).xyz;
+    vec3 turnY = texture2D(uNormal, vUv + vec2(0.0, span.y)).xyz - texture2D(uNormal, vUv - vec2(0.0, span.y)).xyz;
+    float spread = 1.0 + uSoften * (dot(turnX, turnX) + dot(turnY, turnY)) * smoothstep(0.02, 0.1, lift);
+    float sheen = (pow(nh, uGloss.x / spread) * uGloss.y + pow(nh, uGloss.z / spread) * uGloss.w) / sqrt(spread);
     col = mix(col, uHi, clamp(sheen * open, 0.0, 1.0));
 
     // The skin tucks under the frame.
@@ -566,6 +602,7 @@ const simUniforms = {
   uRise: { value: 0 },
   uUneven: { value: 0 },
   uDrawIn: { value: 0 },
+  uBulgeTaut: { value: 0 },
   uGlide: { value: 1 },
   uGrid: { value: new THREE.Vector2(2, 2) },
   uK: { value: new THREE.Vector4() },
@@ -589,6 +626,7 @@ const uniforms = {
   uLamp: { value: new THREE.Vector3() },    // placed in layout()
   uLamp2: { value: new THREE.Vector3() },
   uGloss: { value: new THREE.Vector4(38, 0.86, 163, 0.114) },
+  uSoften: { value: 50 },
   uFill: { value: new THREE.Vector2(11.5, 0.647) },
   uStops: { value: [-0.5, 0.433, 0.681, 0.806, 0.852, 0.972] },
   uCols: { value: [rgb(92, 34, 10), rgb(136, 44, 3), rgb(206, 68, 6), rgb(233, 85, 8), rgb(247, 99, 13), rgb(255, 110, 14)] },
@@ -923,6 +961,7 @@ function updateFingers(dt) {
   simUniforms.uUneven.value = FEEL.uneven * sinking;
   simUniforms.uGlide.value = FEEL.slideDrag;
   simUniforms.uDrawIn.value = FEEL.drawIn;
+  simUniforms.uBulgeTaut.value = FEEL.bulgeTaut;
   // How far apart each two fingers were when both were first down: the skin
   // between them bulges by how much closer they have come since.
   const startGaps = simUniforms.uStartGap.value;
