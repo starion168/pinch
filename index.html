@@ -128,6 +128,7 @@ const FEEL = {
   grip: 0.0006,          // friction between finger and skin: high drags the skin inward as a finger sinks
   pinchBulge: 1.0,       // height of the swell between two fingers closing on each other (1 = takes up all the slack)
   pinchWidth: 0.6,       // how wide that swell is, as a fraction of the gap between the fingers
+  pinchReach: 0.45,      // how far the swell spreads out to either side of the pinch
   pinchSpring: 0.0015,   // how firmly the air pushes it up
   bulgeLag: 0.25,        // seconds the gathered-skin lift takes to follow
   inflate: 0.000012,     // how strongly gathered skin balloons outward
@@ -166,7 +167,7 @@ const simFragment = /* glsl */`
   uniform sampler2D uMean;   // one texel: how much air the skin has displaced
   uniform float uAirDamping;
   uniform vec4 uPairA[MAX_PAIRS];  // two fingers closing on each other: first xy, second xy
-  uniform vec3 uPairB[MAX_PAIRS];  // the swell between them: height, half width, spring
+  uniform vec4 uPairB[MAX_PAIRS];  // the swell they raise: height, half width, spring, sideways reach
   uniform vec2 uSize;        // size of the frame
   uniform vec2 uT;           // how far through this frame's finger travel the step starts and ends
   uniform vec4 uFA[MAX_TOUCHES];   // finger position: start of frame xy, end of frame xy
@@ -223,17 +224,22 @@ const simFragment = /* glsl */`
     // lifts that slack into one arch; its height comes from how far they have closed.
     float swellHere = 0.0;
     for (int i = 0; i < MAX_PAIRS; i++) {
-      vec3 shape = uPairB[i];   // arch height, half width, spring
+      vec4 shape = uPairB[i];   // swell height, half width between the fingers, spring, sideways reach
       if (shape.x <= 0.0) continue;
       vec4 ends = uPairA[i];
       vec2 along = ends.zw - ends.xy;
       float len = max(length(along), 1e-4);
-      vec2 rel = restHere.xy + movedHere.xy - ends.xy;
-      float t = dot(rel, along) / (len * len);
-      if (t <= 0.0 || t >= 1.0) continue;
-      float side = (rel.x * along.y - rel.y * along.x) / len;
-      float arch = sin(3.14159265 * t);
-      float target = shape.x * arch * arch * exp(-side * side / (shape.y * shape.y));
+      vec2 rel = restHere.xy + movedHere.xy - 0.5 * (ends.xy + ends.zw);
+      float x = dot(rel, along) / len;                      // along the line between the fingers, from its middle
+      float y = (rel.x * along.y - rel.y * along.x) / len;  // out to either side of it
+      // An arch between the fingertips...
+      float between = abs(x) < 0.5 * len ? cos(3.14159265 * x / len) : 0.0;
+      float amount = between * between * exp(-y * y / (shape.y * shape.y));
+      // ...and the air squeezed out sideways swells a broad lobe on each side of the pinch.
+      float aside = (abs(y) - 0.5 * shape.w) / (0.45 * shape.w);
+      float across = x / max(0.42 * shape.w, 0.45 * len);
+      amount += exp(-aside * aside - across * across);
+      float target = shape.x * min(amount, 1.15);
       swellHere = max(swellHere, target);
       force.z += shape.z * max(target - movedHere.z, 0.0);
     }
@@ -429,7 +435,7 @@ const simUniforms = {
   uCur: { value: null }, uPrev: { value: null }, uRest: { value: null }, uMean: { value: null }, uGather: { value: null },
   uAirDamping: { value: 0 },
   uPairA: { value: Array.from({ length: MAX_PAIRS }, () => new THREE.Vector4()) },
-  uPairB: { value: Array.from({ length: MAX_PAIRS }, () => new THREE.Vector3()) },
+  uPairB: { value: Array.from({ length: MAX_PAIRS }, () => new THREE.Vector4()) },
   uGrid: { value: new THREE.Vector2(2, 2) },
   uK: { value: new THREE.Vector4() },
   uDyn: { value: new THREE.Vector4() },
@@ -716,11 +722,11 @@ function updateFingers(dt) {
     pair.height += (goal - pair.height) * ease;
     if (k < MAX_PAIRS && pair.height > 0.0005) {
       pa[k].set(f.x, f.y, g.x, g.y);
-      pb[k].set(pair.height, Math.max(apart * 0.5 * FEEL.pinchWidth, 0.03), FEEL.pinchSpring);
+      pb[k].set(pair.height, Math.max(apart * 0.5 * FEEL.pinchWidth, 0.03), FEEL.pinchSpring, FEEL.pinchReach);
       k++;
     }
   }
-  for (; k < MAX_PAIRS; k++) pb[k].set(0, 0, 0);
+  for (; k < MAX_PAIRS; k++) pb[k].set(0, 0, 0, 0);
   simUniforms.uMisc.value.set(FEEL.pressure, FEEL.grip, FEEL.maxSlide, FEEL.inflate);
 }
 
@@ -957,7 +963,8 @@ const tuneControls = [
   { id: 'pressure', label: 'Air pressure', hint: 'how firmly the air pushes the rest out when you press in', min: 0.000005, max: 0.001, log: true, ...feel('pressure') },
 
   { id: 'pinchBulge', label: 'Pinch swell', hint: 'height of the bulge between two fingers squeezed together', min: 0, max: 2, ...feel('pinchBulge') },
-  { id: 'pinchWidth', label: 'Pinch swell width', min: 0.2, max: 1.5, ...feel('pinchWidth') },
+  { id: 'pinchWidth', label: 'Pinch swell width', hint: 'width of the part between the fingers', min: 0.2, max: 1.5, ...feel('pinchWidth') },
+  { id: 'pinchReach', label: 'Pinch swell reach', hint: 'how far it bulges out to either side of the pinch', min: 0.1, max: 0.9, ...feel('pinchReach') },
 
   { group: 'Light' },
   { id: 'tiltLight', label: 'Tilt lighting', hint: 'how far the lights swing as the phone tilts; 0 turns it off', min: 0, max: 3,
