@@ -4,12 +4,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#7a2c0e">
+<meta name="theme-color" content="#000000">
 <title>Pinch</title>
 <style>
   html, body {
     margin: 0; height: 100%; overflow: hidden;
-    background: #7a2c0e;
+    background: #000;
     overscroll-behavior: none;
   }
   canvas {
@@ -43,26 +43,43 @@
     box-sizing: border-box; padding: calc(12px + env(safe-area-inset-top)) 14px 20px;
     overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y;
     font: 12px/1.3 system-ui, -apple-system, Segoe UI, sans-serif;
-    color: #fff; background: rgba(28, 12, 4, .86);
+    color: #fff; background: #000;
     display: none; z-index: 2;
   }
   #tune.open { display: block; }
   #tune h2 { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .6; margin: 16px 0 6px; }
-  #tune h2:first-of-type { margin-top: 12px; }
+  #tune button.sub {
+    display: flex; justify-content: space-between; align-items: center; width: 100%; margin: 6px 0 0; padding: 9px 12px;
+    font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; text-align: left;
+    background: none; border: 1px solid rgba(255, 255, 255, .22);
+  }
+  #tune button.sub::after { content: '+'; font-size: 14px; line-height: 1; opacity: .7; }
+  #tune button.sub.open { background: rgba(255, 255, 255, .14); }
+  #tune button.sub.open::after { content: '\2212'; }
+  #tune .sub-body { padding: 4px 6px 8px; }
+  #tune button.menu {
+    display: flex; justify-content: space-between; align-items: center; width: 100%; margin: 8px 0 0; padding: 11px 12px;
+    font-size: 13px; font-weight: 600; letter-spacing: .04em; text-align: left; background: rgba(255, 255, 255, .1);
+  }
+  #tune button.menu::after { content: '+'; font-size: 16px; line-height: 1; opacity: .7; }
+  #tune button.menu.open { background: rgba(255, 255, 255, .3); }
+  #tune button.menu.open::after { content: '\2212'; }
+  #tune .menu-body { padding: 0 2px 6px; }
+  #tune .stop { display: block; width: 100%; margin: 10px 0 6px; padding: 8px 6px; }
   #tune .version { margin: 10px 0 0; font-size: 12px; font-variant-numeric: tabular-nums; opacity: .8; }
   #tune .hide {
     position: sticky; top: 0; z-index: 1; display: block; width: calc(100% - 46px);
-    padding: 9px 6px; background: rgba(90, 50, 25, .97);
+    padding: 9px 6px; background: #2b2b2b;
   }
   #tune.open ~ #tuneBtn, #tuneBtn.over { background: rgba(0, 0, 0, .55); }
   #tune label { display: block; margin: 9px 0 0; }
   #tune .row { display: flex; justify-content: space-between; }
   #tune .val { font-variant-numeric: tabular-nums; opacity: .75; }
   #tune .hint { opacity: .55; font-size: 11px; margin-top: 1px; }
-  #tune input[type=range] { width: 100%; margin: 4px 0 0; accent-color: #ff8a2a; touch-action: pan-x; }
+  #tune input[type=range] { width: 100%; margin: 4px 0 0; accent-color: #fff; touch-action: pan-x; }
   #tune .buttons { display: flex; gap: 8px; margin-top: 18px; }
   #tune button { flex: 1; padding: 9px 6px; border: 0; border-radius: 6px; font: inherit; color: #fff; background: rgba(255, 255, 255, .16); cursor: pointer; }
-  #tune button.save { display: block; width: 100%; margin: 8px 0 4px; background: rgba(255, 138, 42, .55); }
+  #tune button.save { display: block; width: 100%; margin: 8px 0 4px; color: #000; background: rgba(255, 255, 255, .9); }
   #tune textarea { width: 100%; box-sizing: border-box; height: 90px; margin-top: 10px; font: 11px ui-monospace, Consolas, monospace; display: none; }
 </style>
 <script type="importmap">
@@ -87,14 +104,16 @@ import * as THREE from 'three';
 // creases you see are that buckling. Nothing is drawn on.
 //
 // Controls
-//   touch        any number of fingers
-//   mouse        drag = one finger; Shift+click pins (or unpins) a finger that stays down;
-//                Alt+drag adds a second finger mirrored through the centre (pinch / spread)
+//   touch        one finger at a time: while one is down, any other touch is ignored.
+//                Each touch is recorded, path and timing, from the moment it lands to
+//                the moment it lifts, and is then played back over and over until
+//                the next touch, which is recorded in its place.
+//   mouse        drag = the finger; Shift+click pins (or unpins) it so that it stays down
 //   F            press (or lift) a stand-in finger near the middle, somewhere new each time
 //   P            pause, and copy a picture of the view to the clipboard; P again resumes
 //   S            frame-rate counter (on a phone: tap with four fingers, or open with ?fps)
 //   T            tuning panel (also the gear button, top right)
-//   W            wireframe, Esc lifts all pinned fingers
+//   W            wireframe; Esc lifts every finger and stops the playback
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Tunables. Lengths are in units of the screen's short side (portrait: width).
@@ -104,7 +123,8 @@ import * as THREE from 'three';
 const GRID_SHORT_SIDE = 192;       // skin points across the short side; creases can be no finer than ~4 points
 const MAX_SUBSTEPS_PER_FRAME = 24; // cap after a hitch, so one slow frame can't snowball
 const MAX_PIXEL_RATIO = 2;
-const MAX_TOUCHES = 6;
+const MAX_TOUCHES = 6;              // fingers the simulation has room for
+const MAX_CONTACTS = 1;            // fingers allowed on the skin at once; a touch beyond this is ignored
 const GATHER_BLOCK = 8;            // skin points per side of each patch used to measure gathering
 
 // The resting pillow.
@@ -134,9 +154,12 @@ const FEEL = {
 
   pressDepth: 0.11,      // how deep a finger sinks
   fingerRadius: 0.085,   // roundness of the fingertip (bigger is blunter)
-  sinkTime: 0.11,        // seconds for a finger to sink in
+  edgeDamp: 0,           // how much ripples are soaked up near the frame instead of bouncing back off it (0 = bounce as before, 1 = none come back)
+  rippleSpeed: 1,        // how fast ripples and creases travel through the skin (1 = as fast as Speed allows; lower = slower, reaching just as far)
+  sinkTime: 0.11,        // seconds for a finger to sink in, and to draw back out when it lifts
   slideDrag: 0.1,        // share of the settling that also slows the skin sliding sideways (lower = creases form faster)
   uneven: 3.0,           // how readily folds start as a finger sinks in (0 = they grow in their own time)
+  unevenReach: 0.12,     // ...and how far from the sinking finger that reaches
   steady: 1.0,           // how much a held fingertip's small shifts are smoothed away (0 = not at all)
   grip: 0.0006,          // friction between finger and skin: high drags the skin inward as a finger sinks
   pushSwell: 1.0,        // height of the swell a moving finger pushes ahead of itself
@@ -145,6 +168,7 @@ const FEEL = {
   pushSpring: 0.0015,    // how firmly the air raises it
   drawIn: 0.02,          // how far a bulge between fingers draws skin in past a finger at its edge
                          // (more than the bulge can take up and the spare skin ridges across it)
+  loopPause: 0.25,       // seconds of rest between one playback of the recorded gesture and the next
   leaveTime: 0.15,       // seconds for a bulge's lift to fade once one of its fingers has lifted...
   roomTime: 0.45,        // ...and for the other fingertip to close back in on where the bulge was
   bulgeTaut: 0.1,        // how taut the air pulls the skin of a bulge: rounds its top and irons out ridges on it
@@ -156,15 +180,32 @@ const FEEL = {
   lightX: 1.04,          // where the light sits across the frame: 0 = left edge, 1 = right edge
   lightY: 0.98,          // ...and up it: 0 = bottom edge, 1 = top edge
   lightHeight: 1.27,     // how far in front of the skin the light is; lower rakes across it
+
+  foil: 1,               // how far the skin is iridescent foil (1) rather than plain orange rubber (0)
+  foilRainbow: 1,        // how strongly the rainbows cover the plain foil (0 = plain foil only)
+  foilBands: 2.5,        // how many rainbows fit across the skin: more makes them narrower and closer together
+  foilWidth: 0.85,       // how much of the way from one rainbow to the next is coloured; the rest is plain foil
+  foilShift: 0,          // slides the rainbows across the skin: 1 moves each to where the next one was
+  foilDrift: 0.05,       // ...and keeps them sliding by this much a second (0 = still, negative = the other way)
+  foilFresnel: 0,        // how much the vividness follows the viewing angle: above 0 only skin seen edge-on is vivid, below 0 only skin facing you
+  foilFresnelReach: 0.1, // how far the skin must turn away to count as fully edge-on (lower = gentler slopes count)
+  foilVivid: 1,          // how saturated the rainbow colours are (0 = silver)
+  foilCrease: 0.3,       // how much each crease picks up colours of its own, rather than the broad sweep
+  foilGrain: 0,          // fine speckle in the foil (0 = smooth)
+  shine: 1,              // how strong the reflections of the lights are (0 = matt, 1 = as designed)
+  shineSize: 1,          // how wide those reflections spread (higher = broader and softer)
+  baseHue: 11,           // the skin's own colour (the rubber, and the plain foil between the rainbows): its hue in degrees (0 red, 30 orange, 120 green, 240 blue)
+  baseSat: 0.43,         // ...how colourful it is (0 = silver grey)
+  baseLight: 0.66,       // ...and how light
 };
 
 // Slider values baked in by the tuning panel's "Save as default" button. They
 // override the numbers above. Keep this on one line: the button rewrites it.
 // Shown at the top of the settings panel, to tell which copy of the app a device
 // has loaded. Raise the number with every change to this file.
-const VERSION = 'Version 39 \u00b7 22 Dec 2026';
+const VERSION = 'Version 69 \u00b7 24 Dec 2026';
 
-const SAVED_DEFAULTS = {"stepsPerSecond":1440,"damping":0.08,"thickness":0.3786,"recoverTime":0.05,"airSpring":0.00009972,"tautness":0.0005,"stretch":0.1134,"slideDrag":0.1,"uneven":0,"bend":0.05,"pressDepth":0.14,"fingerRadius":0.04921,"sinkTime":0.06666,"swell":20.77,"pressure":0.000005,"pushSwell":1,"pushSpread":1,"drawIn":0.02,"pushTravel":0.2564,"lightX":0.462,"lightY":1.116,"lightHeight":2.047,"tiltLight":2.919,"steady":2.392,"grip":0.0001,"inflate":0.00003,"maxSlide":0.4};
+const SAVED_DEFAULTS = {"stepsPerSecond":274.4,"rippleSpeed":0.1324,"edgeDamp":0,"damping":0.0494,"thickness":0.0816,"recoverTime":0.05,"airSpring":0.000003795,"tautness":0.02151,"stretch":0.06788,"slideDrag":0.02394,"uneven":0,"bend":0.03785,"pressDepth":0.05585,"fingerRadius":0.03,"sinkTime":0.2661,"swell":2.794,"pressure":0.000005,"pushSwell":0.2225,"pushSpread":0.8895,"drawIn":0.0524,"pushTravel":0.0855,"lightX":0.746,"lightY":1.012,"lightHeight":0.78,"tiltLight":3,"foil":0.795,"foilRainbow":1,"foilBands":0.7287,"foilWidth":0.5971,"foilShift":0.202,"foilDrift":-0.198,"foilVivid":1.6,"foilFresnel":-0.726,"foilFresnelReach":0.04122,"foilCrease":0.563,"foilGrain":0,"shine":0.2075,"shineSize":1.734,"baseHue":304.6,"baseSat":0,"baseLight":0.1,"loopPause":0.42,"steady":3.696,"grip":0.0001,"inflate":0.00000555,"maxSlide":0.07736};
 Object.assign(FEEL, SAVED_DEFAULTS);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -193,8 +234,12 @@ const simFragment = /* glsl */`
   uniform vec4 uPush[MAX_TOUCHES]; // the swell each finger pushes ahead of itself
   uniform float uBulgeTaut;        // how taut the air pulls the skin of a bulge
   uniform float uDrawIn;           // how far a bulge between fingers draws skin in past a finger at its edge
+  uniform float uPace;             // how much of each step's pull is taken: below 1 everything in the skin travels slower
+  uniform float uEdgeSoak;         // how strongly the skin near the frame soaks up ripples
   uniform float uGlide;            // how much of the settling also holds back sideways sliding
-  uniform float uUneven;           // how readily the skin's unevenness gives way right now
+  uniform float uUneven;           // how readily the skin's unevenness gives way round a finger that is sinking in
+  uniform float uUnevenReach;      // ...and how far round it (twice the square of the distance at which it has mostly died away)
+  uniform float uSinking[MAX_TOUCHES];   // how far each finger still has to sink (1 = just landed, 0 = settled)
   uniform vec3 uPushLimit;         // tallest the swell ahead of a lone finger, how firmly the air raises a swell, and whether more than one finger is pressing
   uniform float uStartGap[MAX_TOUCHES * MAX_TOUCHES];   // how far apart each two fingers were when both were first down
   uniform float uRise;             // how tall the skin between two closing fingers stands
@@ -221,6 +266,11 @@ const simFragment = /* glsl */`
   // The underside of a fingertip, as the height the skin cannot rise above. The
   // broad flank of this shape stands in for skin pulled taut around the
   // fingertip; where a swell is rising, that flank gives way to it.
+  // Where finger i is at the end of this step. (A finger that has lifted and is
+  // only marking the end of a fading bulge stays where it lifted.)
+  vec2 fingerNow(int i) {
+    return uFB[i].z > 0.0 ? mix(uFA[i].xy, uFA[i].zw, uT.y) : uFA[i].zw;
+  }
   float fingerCeiling(vec4 fb, float depth, float reach, float swell) {
     return fb.w - depth + reach / (2.0 * fb.z) + 3.5 * swell * smoothstep(0.8 * fb.z * fb.z, 3.0 * fb.z * fb.z, reach);
   }
@@ -270,7 +320,7 @@ const simFragment = /* glsl */`
     for (int i = 0; i < MAX_TOUCHES; i++) {
       vec4 push = uPush[i];   // direction of the push (xy), swell height, how much of the way to the frame it spreads
       if (push.z <= 0.0) continue;
-      vec2 finger = clamp(uFA[i].zw, vec2(0.0), uSize);
+      vec2 finger = clamp(fingerNow(i), vec2(0.0), uSize);
       vec2 from = here - finger;
       float dist = max(length(from), 1e-5);
       vec2 dir = from / dist;
@@ -294,7 +344,7 @@ const simFragment = /* glsl */`
       float bounded = span, leaked = 1.0;
       for (int j = 0; j < MAX_TOUCHES; j++) {
         if (j == i || uFB[j].z <= 0.0) continue;
-        vec2 other = uFA[j].zw - finger;
+        vec2 other = fingerNow(j) - finger;
         float ahead = dot(other, dir);
         if (ahead <= 0.0) continue;
         float inTheWay = 1.0 - smoothstep(0.08, 0.4, abs(other.x * dir.y - other.y * dir.x));
@@ -337,12 +387,12 @@ const simFragment = /* glsl */`
       for (int j = i + 1; j < MAX_TOUCHES; j++) {
         if (uFB[j].z == 0.0) continue;
         float left = (uFB[i].z < 0.0 ? uFB[i].y : 1.0) * (uFB[j].z < 0.0 ? uFB[j].y : 1.0);
-        vec2 other = uFA[j].zw - uFA[i].zw;
+        vec2 other = fingerNow(j) - fingerNow(i);
         float gap = max(length(other), 1e-4);
         float closed = uStartGap[i * MAX_TOUCHES + j] - gap;
         if (closed <= 0.0) continue;
         vec2 toOther = other / gap;
-        vec2 fromMiddle = here - uFA[i].zw - 0.5 * other;
+        vec2 fromMiddle = here - fingerNow(i) - 0.5 * other;
         float sideways = abs(fromMiddle.x * toOther.y - fromMiddle.y * toOther.x);
         float lengthways = abs(dot(fromMiddle, toOther));
         float outTo = min(0.3 + 0.6 * (gap + closed), 0.65);        // how far out to the sides
@@ -383,7 +433,7 @@ const simFragment = /* glsl */`
       if (fb.z == 0.0) continue;
       float depth = fb.z < 0.0 ? fb.x : fb.y;   // (a finger that has just lifted: the dent it left is not lifted either)
       fb.z = abs(fb.z);
-      vec2 off = restHere.xy + movedHere.xy - uFA[i].zw;
+      vec2 off = restHere.xy + movedHere.xy - fingerNow(i);
       lift = min(lift, fingerCeiling(fb, depth, dot(off, off), roomHere) - restHere.z - 0.004);
       if (uFB[i].z > 0.0) closedIn = min(closedIn, fingerCeiling(fb, depth, dot(off, off), 0.0) - restHere.z - 0.004);
     }
@@ -406,30 +456,62 @@ const simFragment = /* glsl */`
     // sideways, its slight unevenness is what gives way first, so folds start as
     // the finger goes down. Once the finger has settled this fades out, and where
     // the skin is not squeezed nothing shows.
+    // (Only round the finger that is sinking. Given way everywhere at once, skin
+    // still squeezed from an earlier press, right across the sheet, broke into
+    // fine ripples each time a finger landed: a shock through the whole skin.)
+    float givingWay = 0.0;
+    for (int i = 0; i < MAX_TOUCHES; i++) {
+      if (uFB[i].z <= 0.0 || uSinking[i] <= 0.0) continue;
+      vec2 off = restHere.xy + movedHere.xy - fingerNow(i);
+      givingWay = max(givingWay, uSinking[i] * exp(-dot(off, off) / uUnevenReach));
+    }
     float uneven = fract(sin(dot(vec2(p), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    force.z += uneven * (4e-9 + uUneven * squeezed);
+    force.z += uneven * (4e-9 + uUneven * givingWay * squeezed);
 
+    // A fingertip pushing the skin down hands it its own speed, and the finger moves
+    // in real time whatever the Ripple speed. Slowed skin has almost nothing to pull
+    // it back, so at a low Ripple speed that speed carried it a dozen press depths
+    // down, by a different amount at each point the finger crossed: a broad pitted
+    // trench where one smooth groove should be. So the part of the skin's speed that
+    // a fingertip gave it last step (kept beside its position) is slowed to the
+    // skin's own pace, like everything else in it.
+    float kept = 1.0 - sqrt(uPace);
+    speed.z += kept * texelFetch(uCur, p, 0).a;
+    vec4 e = texelFetch(uCur, p + E, 0), w = texelFetch(uCur, p - E, 0), n = texelFetch(uCur, p + N, 0), so = texelFetch(uCur, p - N, 0);
     vec3 around = 0.25 * (
-        texelFetch(uCur, p + E, 0).xyz - texelFetch(uPrev, p + E, 0).xyz
-      + texelFetch(uCur, p - E, 0).xyz - texelFetch(uPrev, p - E, 0).xyz
-      + texelFetch(uCur, p + N, 0).xyz - texelFetch(uPrev, p + N, 0).xyz
-      + texelFetch(uCur, p - N, 0).xyz - texelFetch(uPrev, p - N, 0).xyz);
+        e.xyz - texelFetch(uPrev, p + E, 0).xyz
+      + w.xyz - texelFetch(uPrev, p - E, 0).xyz
+      + n.xyz - texelFetch(uPrev, p + N, 0).xyz
+      + so.xyz - texelFetch(uPrev, p - N, 0).xyz);
+    around.z += 0.25 * kept * (e.a + w.a + n.a + so.a);
     speed = mix(speed, around, uDyn.y) * (1.0 - uDyn.x * vec3(uGlide, uGlide, 1.0));   // sideways sliding can be held back less than bouncing
+    // The frame holds the skin still, so a ripple reaching it bounces straight back.
+    // Edge damping soaks ripples up in a band along the frame instead: the hold on
+    // the skin's speed builds up gently towards the frame (a sudden wall of damping
+    // would itself bounce them), until nothing is left to come back.
+    vec2 cellsIn = min(vec2(p) - 2.0, uGrid - 3.0 - vec2(p));
+    float nearFrame = 1.0 - smoothstep(0.0, 0.16 * min(uGrid.x, uGrid.y), min(cellsIn.x, cellsIn.y));
+    speed *= 1.0 - uEdgeSoak * nearFrame * nearFrame;
 
-    vec3 moved = movedHere + speed + force;
+    vec3 moved = movedHere + speed + force * uPace;
 
     // Fingers: the skin cannot rise above the underside of a fingertip, and skin
     // touching a fingertip is carried along with it until the pull beats the grip.
     vec3 pos = restHere + moved;
+    float pushedDown = 0.0;   // how far the fingertips moved this skin down in this step
     for (int i = 0; i < MAX_TOUCHES; i++) {
       vec4 fb = uFB[i];
       if (fb.z <= 0.0) continue;
       vec4 fa = uFA[i];
-      vec2 centre = mix(fa.xy, fa.zw, uT.y);
-      vec2 off = pos.xy - centre;
+      // The fingertip presses on everything it passes over during this step, not
+      // only where it ends up. (Set down at one point per step, a quick drag over
+      // slow skin stamped a row of separate dents: a string of beads along its path.)
+      vec2 from = mix(fa.xy, fa.zw, uT.x), path = (fa.zw - fa.xy) * (uT.y - uT.x);
+      vec2 off = pos.xy - from - path * clamp(dot(pos.xy - from, path) / max(dot(path, path), 1e-12), 0.0, 1.0);
       float reach = dot(off, off);
       float ceiling = fingerCeiling(fb, mix(fb.x, fb.y, uT.y), reach, roomHere);
       if (pos.z > ceiling) {
+        pushedDown += pos.z - ceiling;
         pos.z = ceiling;
         vec2 carried = (fa.zw - fa.xy) * (uT.y - uT.x);
         vec2 slip = (moved.xy - movedHere.xy) - carried;
@@ -444,7 +526,7 @@ const simFragment = /* glsl */`
     moved = pos - restHere;
     float slide = length(moved.xy);
     if (slide > uMisc.z) moved.xy *= uMisc.z / slide;
-    gl_FragColor = vec4(moved, 1.0);
+    gl_FragColor = vec4(moved, pushedDown);
   }
 `;
 
@@ -528,6 +610,7 @@ const skinFragment = /* glsl */`
   varying vec2 vUv;
 
   uniform sampler2D uNormal;
+  uniform sampler2D uRestNormal;   // the same for the skin at rest
   uniform vec2 uSize;
   uniform vec3 uKeyDir;    // distant key light
   uniform float uKeyLift;  // keeps flat skin its colour when the light is moved lower or higher
@@ -543,6 +626,31 @@ const skinFragment = /* glsl */`
   uniform vec3 uHi;
   uniform vec3 uGlow;
   uniform vec2 uTuck;      // edge occlusion: width, darkness
+  uniform vec4 uFoil;      // iridescent foil: strength, rainbows across the skin, grain, screen pixels per grain
+  uniform vec4 uFoilLook;  // ...share of each crease's own tilt in the colours, where in its span a rainbow starts to fade and where it ends, how far the rainbows are slid along
+  uniform vec3 uFoilSkin[3]; // ...the plain foil between rainbows: in shadow, in ordinary light, in full light
+  uniform vec2 uFoilFresnel; // ...how much the saturation follows the viewing angle (+ vivid edge-on, - vivid face-on), and how steep a slope counts as edge-on
+  uniform float uFoilWrap; // ...how far the rainbows run into each other with no plain foil between (1 = fully, at full width)
+  uniform vec4 uFoilTone;  // ...brightness of the colours in shadow and how much more in full light, how strongly they cover the plain foil, how saturated they are
+
+  // One rainbow of the foil, from its violet edge (0) through blue, cyan, green
+  // and yellow to its peach edge (1), in the soft colours of holographic foil.
+  vec3 rainbow(float t) {
+    vec3 c = mix(vec3(0.76, 0.54, 0.88), vec3(0.36, 0.50, 0.94), smoothstep(0.0, 0.2, t));
+    c = mix(c, vec3(0.36, 0.84, 0.92), smoothstep(0.2, 0.42, t));
+    c = mix(c, vec3(0.62, 0.90, 0.60), smoothstep(0.42, 0.6, t));
+    c = mix(c, vec3(0.98, 0.92, 0.45), smoothstep(0.6, 0.78, t));
+    return mix(c, vec3(0.99, 0.70, 0.50), smoothstep(0.78, 1.0, t));
+  }
+  // An even scatter of values from 0 to 1, one per cell. (Worked out in whole
+  // numbers: the usual sine trick repeats itself across a screen, which showed
+  // as a woven pattern in the grain.)
+  float speck(vec2 cell) {
+    uvec2 q = uvec2(ivec2(cell));
+    uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+    h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return float(h) * (1.0 / 4294967295.0);
+  }
 
   // How fast the ramp is changing as it passes through one of its colours.
   vec3 rampPace(int k) {
@@ -579,10 +687,66 @@ const skinFragment = /* glsl */`
     float sunk = smoothstep(0.0, 0.085, -lift);
     col *= mix(vec3(1.0), vec3(0.62, 0.50, 0.44), sunk);
 
-    // Soft, wide highlights.
+    // Iridescent foil. The skin is ruled with lines too fine to see, which split
+    // the lamp's light into its colours: which colour reaches the eye from a
+    // patch of skin depends on how far that patch is turned from mirroring the
+    // lamp. Turning further runs through one rainbow, then a stretch of plain
+    // skin, then the next rainbow, so the colours sweep over the skin as it
+    // creases, bulges, or the light moves. The ruling runs one way, so skin
+    // turned across it colours sooner than skin turned along it.
     float open = 1.0 - 0.85 * sunk;   // a hollow sees less of the lamps
+    vec2 grain = floor(gl_FragCoord.xy / uFoil.w);
+    float fleck = 0.6 * speck(grain) + 0.4 * speck(floor(grain * 0.5) + 71.0) - 0.5;
+    if (uFoil.x > 0.0) {
+      // The colours follow the broad lie of the skin (a dent, a bulge, the
+      // pillow's own curve) more than each single crease: taken from the
+      // creases alone they broke into a tangle of thin contour lines that hid
+      // the shape instead of showing it.
+      // (Eight taps on one ring, closer in than a fingertip is wide. The diagonal four
+      // used to reach well past a fingertip's dent, so each saw the dent from a spot
+      // beside it: four ghost dents round every press.)
+      vec2 step1 = 4.0 / uGrid, step2 = 2.83 / uGrid;
+      vec3 broad = N
+        + texture2D(uNormal, vUv + vec2(step1.x, 0.0)).xyz + texture2D(uNormal, vUv - vec2(step1.x, 0.0)).xyz
+        + texture2D(uNormal, vUv + vec2(0.0, step1.y)).xyz + texture2D(uNormal, vUv - vec2(0.0, step1.y)).xyz
+        + texture2D(uNormal, vUv + step2).xyz + texture2D(uNormal, vUv - step2).xyz
+        + texture2D(uNormal, vUv + vec2(step2.x, -step2.y)).xyz + texture2D(uNormal, vUv - vec2(step2.x, -step2.y)).xyz;
+      vec3 lie = normalize(mix(normalize(broad), N, uFoilLook.x));
+      vec3 mirror = normalize(normalize(uLamp - vWorld) + V);
+      vec3 turned = mirror - lie * dot(lie, mirror);
+      // Where the skin lies as it does at rest, the colour comes from the way it is
+      // turned to the lamp, as before. Where it has been moved, the colour shifts by
+      // how far it is turned from rest, not by which way: the same all the way round
+      // a dent, so one press shows as one round mark. (It used to differ from side
+      // to side of a dent, which broke the rim of a single press into separate
+      // coloured patches: a cluster of points round the fingertip.)
+      const vec2 ruling = vec2(0.8, 0.6);
+      vec3 atRest = normalize(texture2D(uRestNormal, vUv).xyz);
+      turned = mirror - atRest * dot(atRest, mirror);
+      float turn = length(vec2(dot(turned.xy, ruling), 0.45 * dot(turned.xy, vec2(-ruling.y, ruling.x)))) + length(lie.xy - atRest.xy);
+      float t = fract(uFoil.y * turn + uFoilLook.w);
+      float shown = mix(smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(uFoilLook.y, uFoilLook.z, t)), 1.0, uFoilWrap);
+      // The foil is the skin's own colour, not a tint over the orange: only how
+      // light or dark the orange skin was here is kept, as the shading, and the
+      // skin between rainbows takes the pale peach of plain foil.
+      float shade = dot(col, vec3(0.30, 0.55, 0.15));
+      float light = clamp((shade - 0.12) / 0.44, 0.0, 1.25);
+      vec3 plain = mix(mix(uFoilSkin[0], uFoilSkin[1], smoothstep(0.0, 0.6, light)), uFoilSkin[2], smoothstep(0.5, 1.2, light));
+      col = mix(col, plain, uFoil.x);
+      vec3 foil = rainbow(t / uFoilLook.z);
+      // (at full width each rainbow's last colour turns into the next one's first, so they join with no edge)
+      foil = mix(foil, rainbow(0.0), uFoilWrap * smoothstep(0.84, 1.0, t / uFoilLook.z));
+      // Fresnel: how edge-on this bit of skin is seen (0 facing the eye, 1 turned away by the full reach)
+      float edgeOn = smoothstep(0.0, uFoilFresnel.y, 1.0 - dot(N, V));
+      float vivid = uFoilTone.w * mix(1.0, uFoilFresnel.x > 0.0 ? edgeOn : 1.0 - edgeOn, abs(uFoilFresnel.x));
+      foil = clamp(mix(vec3(dot(foil, vec3(0.30, 0.55, 0.15))), foil, vivid), 0.0, 1.0) * (uFoilTone.x + uFoilTone.y * shade);
+      col = mix(col, foil, uFoil.x * uFoilTone.z * shown * (1.0 - 0.5 * sunk));
+    }
+    col *= 1.0 + 0.3 * uFoil.z * fleck * smoothstep(0.0, 0.2, uFoil.x);
+
+    // Soft, wide highlights.
     float nh2 = max(dot(N, normalize(normalize(uLamp2 - vWorld) + V)), 0.0);
-    col = mix(col, uBright, clamp(pow(nh2, uFill.x) * uFill.y * open, 0.0, 1.0));
+    col = mix(col, mix(uBright, uFoilSkin[2], uFoil.x), clamp(pow(nh2, uFill.x) * uFill.y * open, 0.0, 1.0));
     float nh = max(dot(N, normalize(normalize(uLamp - vWorld) + V)), 0.0);
     // A bulge that stands tall between close fingers curves so tightly that the
     // lamp's highlight shrank to a thin bright line along it, with a hard edge.
@@ -594,7 +758,7 @@ const skinFragment = /* glsl */`
     vec3 turnY = texture2D(uNormal, vUv + vec2(0.0, span.y)).xyz - texture2D(uNormal, vUv - vec2(0.0, span.y)).xyz;
     float spread = 1.0 + uSoften * (dot(turnX, turnX) + dot(turnY, turnY)) * smoothstep(0.02, 0.1, lift);
     float sheen = (pow(nh, uGloss.x / spread) * uGloss.y + pow(nh, uGloss.z / spread) * uGloss.w) / sqrt(spread);
-    col = mix(col, uHi, clamp(sheen * open, 0.0, 1.0));
+    col = mix(col, mix(uHi, vec3(1.0, 0.96, 0.92), uFoil.x), clamp(sheen * open, 0.0, 1.0));
 
     // The skin tucks under the frame.
     vec2 edge = min(vWorld.xy, uSize - vWorld.xy);
@@ -632,10 +796,14 @@ const simUniforms = {
   uStartGap: { value: new Float32Array(MAX_TOUCHES * MAX_TOUCHES) },
   uRise: { value: 0 },
   uUneven: { value: 0 },
+  uUnevenReach: { value: 0.08 },
+  uSinking: { value: new Array(MAX_TOUCHES).fill(0) },
   uDrawIn: { value: 0 },
   uBulgeTaut: { value: 0 },
 
   uGlide: { value: 1 },
+  uEdgeSoak: { value: 0 },
+  uPace: { value: 1 },
   uGrid: { value: new THREE.Vector2(2, 2) },
   uK: { value: new THREE.Vector4() },
   uDyn: { value: new THREE.Vector4() },
@@ -652,6 +820,7 @@ const normalUniforms = { uCur: { value: null }, uRest: simUniforms.uRest, uGrid:
 const uniforms = {
   uCur: { value: null }, uRest: simUniforms.uRest, uGrid: simUniforms.uGrid,
   uNormal: { value: null },
+  uRestNormal: { value: null },
   uSize: { value: new THREE.Vector2(1, 1) },
   // Lighting values below were fitted to reference/1-rest.webp.
   uKeyDir: { value: new THREE.Vector3(0.375, 0.564, 1.0).normalize() },
@@ -667,6 +836,12 @@ const uniforms = {
   uHi: { value: rgb(253, 228, 148) },
   uGlow: { value: rgb(255, 150, 40) },
   uTuck: { value: new THREE.Vector2(0.012, 0.72) },
+  uFoil: { value: new THREE.Vector4(1, 2.5, 0, 1) },
+  uFoilLook: { value: new THREE.Vector4(0.3, 0.62, 0.85, 0) },
+  uFoilSkin: { value: [rgb(88, 54, 62), rgb(206, 146, 132), rgb(246, 208, 190)] },
+  uFoilTone: { value: new THREE.Vector4(0.55, 0.6, 1, 1) },
+  uFoilWrap: { value: 0 },
+  uFoilFresnel: { value: new THREE.Vector2(0, 0.1) },
 };
 
 const flat = { depthTest: false, depthWrite: false };
@@ -695,6 +870,7 @@ function runPass(passMaterial, target) {
 let NX = 0, NY = 0;
 let WX = 1, WY = 1, shortPx = 1;
 let mesh = null;
+let restNormalTarget = null;
 let state = [];          // three textures cycled as: previous step, current step, next step
 let normalTarget = null, meanTarget = null;
 let gather = [];         // two copies of the coarse gathering map: the latest, and the one being written
@@ -801,6 +977,9 @@ function layout() {
     ...options, type: simType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter }));
   normalTarget = new THREE.WebGLRenderTarget(NX, NY, {
     ...options, type: THREE.HalfFloatType, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
+  if (restNormalTarget) restNormalTarget.dispose();
+  restNormalTarget = new THREE.WebGLRenderTarget(NX, NY, {
+    ...options, type: THREE.HalfFloatType, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
   meanTarget = new THREE.WebGLRenderTarget(1, 1, {
     ...options, type: simType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
   simUniforms.uMean.value = meanTarget.texture;
@@ -809,9 +988,14 @@ function layout() {
   simUniforms.uGather.value = gather[0].texture;
   renderer.setClearColor(0x000000, 0);
   for (const t of [...state, meanTarget, ...gather]) { renderer.setRenderTarget(t); renderer.clear(); }
+  // (the lie of the skin at rest, for the foil's colours)
+  normalUniforms.uCur.value = state[1].texture;
+  runPass(normalMaterial, restNormalTarget);
+  uniforms.uRestNormal.value = restNormalTarget.texture;
   renderer.setRenderTarget(null);
 
   fingers.clear();
+  lifting.length = 0;
   wake();
 }
 
@@ -832,6 +1016,55 @@ function untilt(v, ax, ay) {
   return v;
 }
 
+// A colour from its hue (degrees), how colourful it is and how light it is (each 0 to 1).
+function hsl(hue, sat, light) {
+  const c = (1 - Math.abs(2 * light - 1)) * sat, h = (((hue % 360) + 360) % 360) / 60;
+  const x = c * (1 - Math.abs(h % 2 - 1)), m = light - c / 2;
+  const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+  return new THREE.Vector3(r + m, g + m, b + m);
+}
+
+// The rubber finish's shades as hue, saturation, lightness: the key-light ramp
+// from darkest to brightest, the fill streak, the highlight and the glow of a bulge.
+const RUBBER = {
+  ramp: [[17.6, 0.80, 0.20], [18.5, 0.96, 0.27], [18.6, 0.94, 0.416], [20.5, 0.93, 0.47], [22, 0.90, 0.51], [23.9, 1, 0.527]],
+  bright: [24.8, 1, 0.535], hi: [45.7, 0.96, 0.786], glow: [30.7, 1, 0.578],
+};
+
+// The reflections of the lamp and the fill streak as they were designed (Reflection
+// and Reflection size at 1): exponent and strength, broad and tight.
+const GLOSS = [38, 0.86, 163, 0.114], FILL = [11.5, 0.647];
+
+// The foil finish, from its sliders.
+let foilDrifted = 0;   // how far the rainbows have slid on their own so far
+function setFinish() {
+  // (the grain is a whole number of screen pixels across: a part pixel made a woven pattern)
+  uniforms.uFoil.value.set(FEEL.foil, FEEL.foilBands, FEEL.foilGrain, Math.max(Math.round(renderer.getPixelRatio() * 0.75), 1));
+  uniforms.uFoilLook.value.set(FEEL.foilCrease, FEEL.foilWidth * 0.73, FEEL.foilWidth, (FEEL.foilShift + foilDrifted) % 1);
+  uniforms.uGloss.value.set(GLOSS[0] / FEEL.shineSize, GLOSS[1] * FEEL.shine, GLOSS[2] / FEEL.shineSize, GLOSS[3] * FEEL.shine);
+  uniforms.uFill.value.set(FILL[0] / FEEL.shineSize, FILL[1] * FEEL.shine);
+  const joined = Math.min(Math.max((FEEL.foilWidth - 0.88) / 0.12, 0), 1);
+  uniforms.uFoilWrap.value = joined * joined * (3 - 2 * joined);
+  uniforms.uFoilTone.value.z = FEEL.foilRainbow;
+  uniforms.uFoilTone.value.w = FEEL.foilVivid;
+  uniforms.uFoilFresnel.value.set(FEEL.foilFresnel, FEEL.foilFresnelReach);
+  // The plain foil is one colour, seen in shadow (darker, greyer, a little
+  // toward purple), in ordinary light, and in full light (paler and richer).
+  const skin = uniforms.uFoilSkin.value, light = FEEL.baseLight;
+  skin[0].copy(hsl(FEEL.baseHue - 25, FEEL.baseSat * 0.55, light * 0.42));
+  skin[1].copy(hsl(FEEL.baseHue, FEEL.baseSat, light));
+  skin[2].copy(hsl(FEEL.baseHue + 8, Math.min(FEEL.baseSat * 1.75, 1), light + (1 - light) * 0.57));
+  // The plain rubber finish (Foil at 0) takes the same base colour. Its shades
+  // were worked out as an orange, hue 21, fully saturated, lightness 0.5; each
+  // keeps its place relative to that as the sliders move.
+  const rubber = (shade) => hsl(FEEL.baseHue + shade[0] - 21, Math.min(shade[1] * FEEL.baseSat, 1), Math.min(shade[2] * light / 0.5, 0.97));
+  RUBBER.ramp.forEach((shade, i) => uniforms.uCols.value[i].copy(rubber(shade)));
+  uniforms.uBright.value.copy(rubber(RUBBER.bright));
+  uniforms.uGlow.value.copy(rubber(RUBBER.glow));
+  uniforms.uHi.value.copy(hsl(FEEL.baseHue + RUBBER.hi[0] - 21, Math.min(RUBBER.hi[1] * FEEL.baseSat, 1), Math.max(RUBBER.hi[2], Math.min(RUBBER.hi[2] * light / 0.5, 0.97))));
+  lightsMoved = true;
+}
+
 function aimLights() {
   const ax = tilt.x * FEEL.tiltLight * Math.PI / 180, ay = tilt.y * FEEL.tiltLight * Math.PI / 180;
   const centre = new THREE.Vector3(WX / 2, WY / 2, 0);
@@ -848,6 +1081,7 @@ function aimLights() {
     keyRest.x / keyRest.z + (lamp.x - centre.x) / lamp.z - homeX,
     keyRest.y / keyRest.z + (lamp.y - centre.y) / lamp.z - homeY, 1).normalize();
   uniforms.uKeyLift.value = keyRest.z - key.z;
+  setFinish();
   untilt(uniforms.uKeyDir.value.copy(key), ax, ay);
   untilt(uniforms.uLamp.value.copy(lamp).sub(centre), ax, ay).add(centre);
   untilt(uniforms.uLamp2.value.copy(lamp2).sub(centre), ax, ay).add(centre);
@@ -914,8 +1148,12 @@ const FINGER_SLACK = 0.005;   // how far a touch may wander before the fingertip
 const PUSH_RELEASE = 0.03;    // how far a finger pulls back before the swell it pushed up has let go
 
 function fingerDown(id, x, y, power = 1, size = 1) {
+  // The balloon takes one contact point at a time (MAX_CONTACTS): while a finger
+  // is down, another one, from a touch, the mouse or a key, does nothing.
+  if (!fingers.has(id) && fingers.size >= MAX_CONTACTS) return false;
   fingers.set(id, { x, y, lastX: x, lastY: y, press: 0, power, size, depth: 0, lastDepth: 0, toX: x, toY: y, pushX: 0, pushY: 0, swellX: 0, swellY: 0, swell: 0, startGaps: new Map() });
   wake();
+  return true;
 }
 
 function fingerMove(id, x, y, power, size) {
@@ -939,6 +1177,12 @@ function fingerMove(id, x, y, power, size) {
 // fingertip and burst outward.
 const leaving = [];       // { f, pairs: finger still down -> gap when both were first down, age }
 
+// A finger does not vanish when it lifts: it draws back out of the skin over the
+// same time it took to sink in, staying where it left. These are the fingers on
+// their way out. They are no longer touches (a new finger can land meanwhile).
+const lifting = [];
+let easingOut = 0;        // how far in the deepest of them still is (1 = fully pressed)
+
 function fingerUp(id) {
   const f = fingers.get(id);
   fingers.delete(id);
@@ -950,8 +1194,105 @@ function fingerUp(id) {
     }
     if (pairs.size > 0) leaving.push({ f, pairs, age: 0 });
   }
+  if (f && f.press > 0.02 && !leaving.some((g) => g.f === f)) {
+    if (lifting.length >= MAX_TOUCHES - 2) lifting.shift();
+    lifting.push(f);
+  }
   for (const f of fingers.values()) f.startGaps.delete(id);
   wake();
+}
+
+// ── The gesture loop ─────────────────────────────────────────────────────────
+// A touch is recorded from the moment it lands to the moment it lifts: where the
+// finger was, and when. Once it has lifted, a stand-in finger plays the recording
+// back, over and over, until the next touch, which is recorded in its place.
+// Times are counted on the skin's own clock, so a recording made while frames
+// were dropping plays back as it looked. Every point the device reports is kept,
+// with the moment it was made, not just the last one before each frame, and the
+// playback moves smoothly from each point to the next. Positions are kept as fractions of the
+// frame, so a recording survives the window changing size.
+const loop = {
+  state: 'idle',    // 'recording' a touch, 'playing' it back, 'resting' between playbacks, or 'idle'
+  samples: [],      // { t, x, y, power, size }, the first one being the touch landing
+  duration: 0,      // seconds from landing to lifting
+  id: null, began: 0, playhead: 0, next: 0, rest: 0,
+};
+let skinClock = 0;
+
+// A finger the user puts down (a touch, the mouse, a stand-in from the keyboard).
+function userDown(id, x, y, power = 1, size = 1) {
+  for (const other of fingers.keys()) if (other !== 'loop' && other !== id) return false;   // one finger at a time
+  if (fingers.has('loop')) fingerUp('loop');   // a new touch ends the playback...
+  if (!fingerDown(id, x, y, power, size)) return false;
+  loop.state = 'recording';                     // ...and is recorded in its place
+  loop.id = id;
+  loop.began = skinClock;
+  loop.samples = [{ t: 0, x: x / WX, y: y / WY, power, size }];
+  return true;
+}
+// Seconds on the skin's clock since the recording began, for something that
+// happened at `when` (a time from the browser, in milliseconds; without one, now).
+function recordedAt(when) {
+  const intoFrame = when === undefined ? 0 : Math.min(Math.max((when - lastTime) / 1000, 0), 0.05);
+  const last = loop.samples[loop.samples.length - 1];
+  return Math.max(skinClock - loop.began + intoFrame, last ? last.t : 0);
+}
+// `follow: false` only notes the point for the recording: the finger on screen
+// goes straight to the last point of the frame.
+function userMove(id, x, y, power = 1, size = 1, when, follow = true) {
+  if (!fingers.has(id)) return;
+  if (follow) fingerMove(id, x, y, power, size);
+  if (loop.state === 'recording' && loop.id === id) loop.samples.push({ t: recordedAt(when), x: x / WX, y: y / WY, power, size });
+}
+function userUp(id, when) {
+  const recorded = loop.state === 'recording' && loop.id === id && fingers.has(id);
+  fingerUp(id);
+  if (!recorded) return;
+  loop.duration = recordedAt(when);
+  loop.state = 'resting';
+  loop.rest = FEEL.loopPause;
+  wake();
+}
+// Puts the skin back at rest: no dents, no ripples, no playback.
+function resetSkin() {
+  stopLoop();
+  lifting.length = 0; leaving.length = 0;
+  renderer.setClearColor(0x000000, 0);
+  for (const t of [...state, meanTarget, ...gather]) { renderer.setRenderTarget(t); renderer.clear(); }
+  renderer.setRenderTarget(null);
+  wake();
+}
+function stopLoop() {
+  for (const id of [...fingers.keys()]) fingerUp(id);
+  loop.state = 'idle';
+}
+// Once a frame: move the playback on.
+function stepLoop(dt) {
+  skinClock += dt;
+  if (loop.state === 'resting') {
+    loop.rest -= dt;
+    if (loop.rest > 0) { wake(); return; }
+    const s = loop.samples[0];
+    if (!fingerDown('loop', s.x * WX, s.y * WY, s.power, s.size)) return;
+    loop.state = 'playing';
+    loop.playhead = 0;
+    loop.next = 1;
+    return;
+  }
+  if (loop.state !== 'playing') return;
+  // Where the finger was at this moment of the recording: between the last
+  // point before it and the first one after, as far along as the time is.
+  loop.playhead += dt;
+  while (loop.next < loop.samples.length && loop.samples[loop.next].t <= loop.playhead) loop.next++;
+  const a = loop.samples[loop.next - 1], b = loop.samples[loop.next] || a;
+  const u = b.t > a.t ? (loop.playhead - a.t) / (b.t - a.t) : 1, between = (key) => a[key] + (b[key] - a[key]) * u;
+  fingerMove('loop', between('x') * WX, between('y') * WY, between('power'), between('size'));
+  wake();
+  if (loop.playhead >= loop.duration) {
+    fingerUp('loop');
+    loop.state = 'resting';
+    loop.rest = FEEL.loopPause;
+  }
 }
 
 let company = 0;
@@ -961,11 +1302,11 @@ function updateFingers(dt) {
   const sink = 1 - Math.exp(-dt / FEEL.sinkTime);
   const a = simUniforms.uFA.value, b = simUniforms.uFB.value, push = simUniforms.uPush.value;
   const swellEase = 1 - Math.exp(-dt / 0.15);
-  let n = 0, sinking = 0, firmest = 0, secondFirmest = 0;
+  let n = 0, firmest = 0, secondFirmest = 0;
   const shown = [];
   for (const [id, f] of fingers) {
     if (n < MAX_TOUCHES) shown.push([id, f]);
-    sinking = Math.max(sinking, 1 - f.press);
+    if (n < MAX_TOUCHES) simUniforms.uSinking.value[n] = 1 - f.press;
     f.press += (1 - f.press) * sink;
     if (f.press > firmest) { secondFirmest = firmest; firmest = f.press; }
     else if (f.press > secondFirmest) secondFirmest = f.press;
@@ -1008,12 +1349,35 @@ function updateFingers(dt) {
     f.swell = Math.hypot(f.swellX, f.swellY);           // and up the other side, never across in a jump
     if (n < MAX_TOUCHES) {
       a[n].set(f.lastX, f.lastY, f.x, f.y);
-      b[n].set(f.lastDepth, f.depth, radius, restZ);
+      // (the first value also carries how much the pillow's own height changed under
+      // the finger this frame, so the fingertip's height moves evenly through the
+      // steps instead of taking the whole change at once)
+      b[n].set(f.lastDepth + restZ - (f.lastRestZ === undefined ? restZ : f.lastRestZ), f.depth, radius, restZ);
       if (f.swell > 0.0005) push[n].set(f.swellX / f.swell, f.swellY / f.swell, f.swell, FEEL.pushSpread);
       else push[n].set(0, 0, 0, 0);
       n++;
     }
-    f.lastX = f.x; f.lastY = f.y;
+    f.lastX = f.x; f.lastY = f.y; f.lastRestZ = restZ;
+  }
+  // Fingers drawing back out of the skin after lifting: still where they left,
+  // pressing less and less, and letting go of the swell they had pushed up.
+  easingOut = 0;
+  for (let k = lifting.length - 1; k >= 0; k--) {
+    const f = lifting[k];
+    f.press -= f.press * sink;
+    if (f.press < 0.02 || n >= MAX_TOUCHES) { lifting.splice(k, 1); continue; }
+    const restZ = restHeightAt(f.x, f.y);
+    f.lastDepth = f.depth;
+    f.depth = Math.min(FEEL.pressDepth * f.power, Math.max(restZ * 0.9, 0.01)) * f.press;
+    f.swellX -= f.swellX * sink; f.swellY -= f.swellY * sink;
+    f.swell = Math.hypot(f.swellX, f.swellY);
+    a[n].set(f.x, f.y, f.x, f.y);
+    b[n].set(f.lastDepth, f.depth, FEEL.fingerRadius * f.size, restZ);
+    if (f.swell > 0.0005) push[n].set(f.swellX / f.swell, f.swellY / f.swell, f.swell, FEEL.pushSpread);
+    else push[n].set(0, 0, 0, 0);
+    simUniforms.uSinking.value[n] = 0;
+    easingOut = Math.max(easingOut, f.press);
+    n++;
   }
   // Fingers that have just lifted keep a place for a moment. They no longer touch
   // the skin (the negative radius says so); they only mark where the other end of
@@ -1041,7 +1405,8 @@ function updateFingers(dt) {
   // finger hands over smoothly to the bulge between two).
   company += (secondFirmest - company) * swellEase;
   simUniforms.uPushLimit.value.set(0.2, FEEL.pushSpring, company);
-  simUniforms.uUneven.value = FEEL.uneven * sinking;
+  simUniforms.uUneven.value = FEEL.uneven;
+  simUniforms.uUnevenReach.value = 2 * FEEL.unevenReach * FEEL.unevenReach;
   simUniforms.uGlide.value = FEEL.slideDrag;
   simUniforms.uDrawIn.value = FEEL.drawIn;
   simUniforms.uBulgeTaut.value = FEEL.bulgeTaut;
@@ -1080,18 +1445,25 @@ function wake() { awake = true; idleTime = 0; }
 
 function tick(dt) {
   const t0 = performance.now();
+  stepLoop(dt);
   updateFingers(dt);
   // While a finger is on it the skin has slack to crease; once every finger is off,
   // the air pulls it tight again and the creases are drawn back out.
-  const target = fingers.size > 0 ? 1 : 0;
+  const target = fingers.size > 0 ? 1 : easingOut;   // (a finger drawing back out still holds some slack)
   held += (target - held) * (1 - Math.exp(-dt / (target ? 0.08 : FEEL.recoverTime)));
   const taut = FEEL.restTautness + (FEEL.tautness - FEEL.restTautness) * held;
   const slide = FEEL.restSlideSpring + (FEEL.slideSpring - FEEL.restSlideSpring) * held;
   meanUniforms.uSwell.value = FEEL.swell;
 
-  simUniforms.uAirDamping.value = 1.4 * Math.sqrt(FEEL.pressure);
+  // Ripple speed stretches the skin's own time: every pull is weaker, so a ripple
+  // travels slower, and the settling is eased off by the same measure, so it still
+  // gets as far across the skin before it dies. Fingers keep their real timing.
+  const pace = Math.min(Math.max(FEEL.rippleSpeed, 0.05), 1);
+  simUniforms.uPace.value = pace * pace;
+  simUniforms.uAirDamping.value = 1.4 * Math.sqrt(FEEL.pressure) / pace;
+  simUniforms.uEdgeSoak.value = 1 - Math.pow(1 - 0.3 * Math.min(Math.max(FEEL.edgeDamp, 0), 1), Math.sqrt(pace));
   simUniforms.uK.value.set(FEEL.stretch, FEEL.stretch * FEEL.shear, FEEL.bend, taut);
-  simUniforms.uDyn.value.set(FEEL.damping, FEEL.thickness, FEEL.airSpring, slide);
+  simUniforms.uDyn.value.set(1 - Math.pow(1 - FEEL.damping, pace), FEEL.thickness * pace, FEEL.airSpring, slide);
 
   stepDebt += dt * FEEL.stepsPerSecond;
   let steps = Math.floor(stepDebt);
@@ -1146,6 +1518,12 @@ function frame(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.05);
   lastTime = now;
   updateTilt(dt);
+  // The rainbows keep sliding across the skin, whether or not the skin is moving.
+  if (!paused && FEEL.foilDrift !== 0 && FEEL.foil > 0 && FEEL.foilRainbow > 0) {
+    foilDrifted = (((foilDrifted + FEEL.foilDrift * dt) % 1) + 1) % 1;
+    uniforms.uFoilLook.value.w = (FEEL.foilShift + foilDrifted) % 1;
+    lightsMoved = true;
+  }
   if (awake && !paused) tick(dt);
   else if (lightsMoved) { renderer.setRenderTarget(null); renderer.render(scene, camera); }   // skin is asleep: just relight it
   lightsMoved = false;
@@ -1180,7 +1558,7 @@ function touchSize(e) {
 }
 
 let pinCount = 0;
-let mirroring = false;
+const touching = new Set();   // every touch on the glass, counted or not (for the four-finger tap)
 
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
@@ -1192,33 +1570,34 @@ canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     if (e.shiftKey) {   // desktop testing: pin, or unpin, a finger that stays down
       for (const [id, f] of fingers) {
-        if (String(id).startsWith('pin') && Math.hypot(f.x - x, f.y - y) < 0.07) { fingerUp(id); return; }
+        if (String(id).startsWith('pin') && Math.hypot(f.x - x, f.y - y) < 0.07) { userUp(id); return; }
       }
-      fingerDown('pin' + (pinCount++), x, y);
+      userDown('pin' + (pinCount++), x, y);
       return;
     }
-    mirroring = e.altKey;   // desktop testing: a second finger mirrored through the centre
-    if (mirroring) fingerDown('mirror', WX - x, WY - y);
   }
-  canvas.setPointerCapture(e.pointerId);
-  fingerDown(e.pointerId, x, y, touchPower(e), touchSize(e));
   if (e.pointerType === 'touch') {
-    let touching = 0;
-    for (const id of fingers.keys()) if (typeof id === 'number') touching++;
-    if (touching === 4) toggleFps();   // four-finger tap shows the FPS counter
+    touching.add(e.pointerId);
+    if (touching.size === 4) toggleFps();   // four-finger tap shows the FPS counter
   }
+  if (userDown(e.pointerId, x, y, touchPower(e), touchSize(e))) canvas.setPointerCapture(e.pointerId);
 });
 
 canvas.addEventListener('pointermove', (e) => {
   if (!fingers.has(e.pointerId)) return;
-  const x = worldX(e.clientX), y = worldY(e.clientY);
-  fingerMove(e.pointerId, x, y, touchPower(e), touchSize(e));
-  if (e.pointerType === 'mouse' && mirroring) fingerMove('mirror', WX - x, WY - y);
+  // The browser hands over one move per frame; the points the device reported
+  // in between come with it, and go into the recording too.
+  const reported = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  for (let k = 0; k < reported.length - 1; k++) {
+    const r = reported[k];
+    userMove(e.pointerId, worldX(r.clientX), worldY(r.clientY), touchPower(r), touchSize(r), r.timeStamp, false);
+  }
+  userMove(e.pointerId, worldX(e.clientX), worldY(e.clientY), touchPower(e), touchSize(e), e.timeStamp);
 });
 
 function release(e) {
-  fingerUp(e.pointerId);
-  if (e.pointerType === 'mouse' && mirroring) { fingerUp('mirror'); mirroring = false; }
+  touching.delete(e.pointerId);
+  userUp(e.pointerId, e.timeStamp);
 }
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
@@ -1235,9 +1614,9 @@ for (const type of ['touchstart', 'touchmove', 'gesturestart', 'gesturechange', 
 // little somewhere else each time (up to a tenth of the frame either way), and
 // F again lifts it. The mouse is then free to act as a second finger.
 function toggleTestFinger() {
-  if (fingers.has('test')) { fingerUp('test'); return; }
+  if (fingers.has('test')) { userUp('test'); return; }
   const nearMiddle = (size) => size * (0.5 + (Math.random() * 2 - 1) * 0.1);
-  fingerDown('test', nearMiddle(WX), nearMiddle(WY));
+  userDown('test', nearMiddle(WX), nearMiddle(WY));
 }
 
 // P freezes the skin where it is and copies a picture of it to the clipboard
@@ -1285,7 +1664,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 's' || e.key === 'S') toggleFps();
   if (e.key === 't' || e.key === 'T') tunePanel.classList.toggle('open');
   if (e.key === 'w' || e.key === 'W') { material.wireframe = !material.wireframe; wake(); }
-  if (e.key === 'Escape') { for (const id of [...fingers.keys()]) fingerUp(id); }
+  if (e.key === 'Escape') stopLoop();
 });
 
 let resizeTimer = 0;
@@ -1300,7 +1679,8 @@ window.addEventListener('resize', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 window.balloon = {
-  FEEL, SHAPE, uniforms, material, fingers, renderer,
+  FEEL, SHAPE, uniforms, material, fingers, lifting, renderer,
+  refresh: () => setFinish(),   // after changing a finish value in FEEL by hand
   bakedSource: () => bakedSource(),
   // The coarse patches (gathered, -, -, -), read back from the GPU. For checks only.
   readGather() {
@@ -1313,7 +1693,13 @@ window.balloon = {
   down: (id, nx, ny, power = 1, size = 1) => fingerDown(id, nx * WX, (1 - ny) * WY, power, size),
   move: (id, nx, ny) => { fingerMove(id, nx * WX, (1 - ny) * WY); wake(); },
   up: (id) => fingerUp(id),
-  clear: () => { for (const id of [...fingers.keys()]) fingerUp(id); },
+  clear: () => stopLoop(),
+  resetSkin,
+  // a touch as the user makes it (recorded, then played back): same coordinates as down / move
+  touch: (nx, ny) => userDown('user', nx * WX, (1 - ny) * WY),
+  drag: (nx, ny, when) => userMove('user', nx * WX, (1 - ny) * WY, 1, 1, when),
+  lift: () => userUp('user'),
+  loop,
   pause: () => togglePause(), isPaused: () => paused,
   run: (frames = 1, dt = 1 / 60) => { for (let i = 0; i < frames; i++) tick(dt); },
   wake,
@@ -1334,30 +1720,43 @@ window.balloon = {
 const tunePanel = document.getElementById('tune');
 new MutationObserver(fitStage).observe(tunePanel, { attributes: true, attributeFilter: ['class'] });   // opening or closing it moves the balloon aside
 const TUNE_KEY = 'pinch-tune-v12';
+const MENU_KEY = 'pinch-menu';   // which sub-menu of the panel was left open
 
 // Each control: id, label, hint, min, max. "log" sliders cover a wide range evenly.
 const feel = (key) => ({ get: () => FEEL[key], set: (v) => { FEEL[key] = v; } });
 const tuneControls = [
+  { menu: 'Cloth', about: 'how the skin itself behaves' },   // a sub-menu: closed until it is tapped
   { group: 'Motion' },
   { id: 'stepsPerSecond', label: 'Speed', hint: 'how fast everything moves; lower is squishier', min: 120, max: 1440, ...feel('stepsPerSecond') },
+  { id: 'edgeDamp', label: 'Edge damping', hint: 'soaks up ripples near the frame so they do not bounce back: 0 bounces as before, 1 lets none come back', min: 0, max: 1, ...feel('edgeDamp') },
+  { id: 'rippleSpeed', label: 'Ripple speed', hint: 'how fast ripples and creases travel through the skin; lower is slower, and they still reach as far. Fingers keep their own timing', min: 0.1, max: 1, log: true, ...feel('rippleSpeed') },
   { id: 'damping', label: 'Settling', hint: 'higher stops the wobble sooner', min: 0.0005, max: 0.08, log: true, ...feel('damping') },
   { id: 'thickness', label: 'Thickness', hint: 'soaks up ripples before they spread', min: 0, max: 0.6, ...feel('thickness') },
   { id: 'recoverTime', label: 'Recovery time', hint: 'seconds for creases to pull out after release', min: 0.05, max: 1.5, log: true, ...feel('recoverTime') },
-  { id: 'airSpring', label: 'Air push-back', hint: 'how hard a hollow is pushed back out', min: 0.000002, max: 0.0005, log: true, ...feel('airSpring') },
 
   { group: 'Skin' },
   { id: 'tautness', label: 'Tautness', hint: 'slack under a finger: lower sends creases further', min: 0.0005, max: 0.1, log: true, ...feel('tautness') },
   { id: 'stretch', label: 'Skin stiffness', hint: 'lower is stretchier', min: 0.02, max: 0.2, ...feel('stretch') },
+  { id: 'bend', label: 'Fold stiffness', hint: 'higher gives broader, softer creases', min: 0, max: 0.05, ...feel('bend') },
   { id: 'slideDrag', label: 'Crease lag', hint: 'how much Settling also slows the skin sliding sideways; lower and creases keep pace with the finger', min: 0.02, max: 1, log: true, ...feel('slideDrag') },
   { id: 'uneven', label: 'Crease onset', hint: 'higher starts the folds sooner as a finger sinks in', min: 0, max: 10, ...feel('uneven') },
-  { id: 'bend', label: 'Fold stiffness', hint: 'higher gives broader, softer creases', min: 0, max: 0.05, ...feel('bend') },
+  { id: 'maxSlide', label: 'Slide limit', hint: 'furthest the skin can be dragged', min: 0.03, max: 0.4, ...feel('maxSlide') },
 
+  { group: 'Air' },
+  { id: 'airSpring', label: 'Air push-back', hint: 'how hard a hollow is pushed back out', min: 0.000002, max: 0.0005, log: true, ...feel('airSpring') },
+  { id: 'swell', label: 'Inflation', hint: 'how hard the whole skin pushes out toward you when pressed; high pulls the creases flat', min: 1, max: 40, ...feel('swell') },
+  { id: 'pressure', label: 'Air pressure', hint: 'how firmly the air pushes the rest out when you press in', min: 0.000005, max: 0.001, log: true, ...feel('pressure') },
+  { id: 'inflate', label: 'Gathered lift', hint: 'how much any gathered skin balloons out; too high and it never settles', min: 0, max: 0.00003, ...feel('inflate') },
+
+  { menu: 'Finger', about: 'how a touch is taken and what it does to the skin' },
   { group: 'Press' },
   { id: 'pressDepth', label: 'Press depth', min: 0.03, max: 0.14, ...feel('pressDepth') },
   { id: 'fingerRadius', label: 'Fingertip size', min: 0.03, max: 0.2, ...feel('fingerRadius') },
-  { id: 'sinkTime', label: 'Sink-in time', hint: 'seconds for a finger to press in', min: 0.02, max: 0.5, log: true, ...feel('sinkTime') },
-  { id: 'swell', label: 'Inflation', hint: 'how hard the whole skin pushes out toward you when pressed; high pulls the creases flat', min: 1, max: 40, ...feel('swell') },
-  { id: 'pressure', label: 'Air pressure', hint: 'how firmly the air pushes the rest out when you press in', min: 0.000005, max: 0.001, log: true, ...feel('pressure') },
+  { id: 'sinkTime', label: 'Sink-in time', hint: 'seconds for a finger to press in, and to draw back out when it lifts', min: 0.02, max: 1, log: true, ...feel('sinkTime') },
+
+  { group: 'Drag' },
+  { id: 'steady', label: 'Steady hold', hint: 'calms the jitter under a finger held still; 0 follows every tremor', min: 0, max: 4, ...feel('steady') },
+  { id: 'grip', label: 'Finger grip', hint: 'how firmly a finger drags the skin; high pulls the skin in on a press', min: 0.0001, max: 0.02, log: true, ...feel('grip') },
 
   { group: 'Push' },
   { id: 'pushSwell', label: 'Push swell', hint: 'height of the bulge ahead of a moving finger', min: 0, max: 2.5, ...feel('pushSwell') },
@@ -1365,6 +1764,10 @@ const tuneControls = [
   { id: 'drawIn', label: 'Bulge draw-in', hint: 'how far a bulge between fingers pulls skin in past a still finger; too much and the bulge itself ridges', min: 0, max: 0.2, ...feel('drawIn') },
   { id: 'pushTravel', label: 'Push distance', hint: 'how far a finger must move for the full bulge', min: 0.03, max: 0.4, ...feel('pushTravel') },
 
+  { group: 'Playback' },
+  { id: 'loopPause', label: 'Pause between repeats', hint: 'seconds of rest after the recorded touch lifts before it plays again', min: 0, max: 2, ...feel('loopPause') },
+
+  { menu: 'Material', about: 'how the skin looks' },
   { group: 'Light' },
   { id: 'lightX', label: 'Light left / right', hint: 'where the light sits across the frame: 0 is the left edge, 1 the right; past those it is outside the frame', min: -0.5, max: 1.5,
     get: () => FEEL.lightX, set: (v) => { FEEL.lightX = v; aimLights(); } },
@@ -1375,16 +1778,48 @@ const tuneControls = [
   { id: 'tiltLight', label: 'Tilt lighting', hint: 'how far the lights swing as the phone tilts; 0 turns it off', min: 0, max: 3,
     get: () => FEEL.tiltLight, set: (v) => { FEEL.tiltLight = v; aimLights(); } },
 
-  { group: 'Drag' },
-  { id: 'steady', label: 'Steady hold', hint: 'calms the jitter under a finger held still; 0 follows every tremor', min: 0, max: 4, ...feel('steady') },
-  { id: 'grip', label: 'Finger grip', hint: 'how firmly a finger drags the skin; high pulls the skin in on a press', min: 0.0001, max: 0.02, log: true, ...feel('grip') },
-  { id: 'inflate', label: 'Gathered lift', hint: 'how much any gathered skin balloons out; too high and it never settles', min: 0, max: 0.00003, ...feel('inflate') },
-  { id: 'maxSlide', label: 'Slide limit', hint: 'furthest the skin can be dragged', min: 0.03, max: 0.4, ...feel('maxSlide') },
+  { group: 'Reflection' },
+  { id: 'shine', label: 'Reflection', hint: 'how strongly the skin reflects the lights; 0 is matt', min: 0, max: 2.5,
+    get: () => FEEL.shine, set: (v) => { FEEL.shine = v; setFinish(); } },
+  { id: 'shineSize', label: 'Reflection size', hint: 'higher spreads the reflections wider and softer; lower tightens them to small, sharp glints', min: 0.2, max: 5, log: true,
+    get: () => FEEL.shineSize, set: (v) => { FEEL.shineSize = v; setFinish(); } },
+
+  { group: 'Iridescence' },
+  { id: 'foil', label: 'Foil', hint: '1 is all holographic foil, 0 the plain orange balloon; in between, the foil over orange', min: 0, max: 1,
+    get: () => FEEL.foil, set: (v) => { FEEL.foil = v; setFinish(); } },
+  { id: 'foilRainbow', label: 'Rainbow strength', hint: 'how strongly the rainbows cover the base colour; 0 leaves the base colour alone', min: 0, max: 1,
+    get: () => FEEL.foilRainbow, set: (v) => { FEEL.foilRainbow = v; setFinish(); } },
+  { id: 'foilBands', label: 'Rainbow bands', hint: 'more makes the rainbows narrower and closer together', min: 0.5, max: 30, log: true,
+    get: () => FEEL.foilBands, set: (v) => { FEEL.foilBands = v; setFinish(); } },
+  { id: 'foilWidth', label: 'Rainbow width', hint: 'how much of the way from one rainbow to the next is coloured; lower leaves more of the base colour between them, and at 1 the rainbows join and no base colour shows', min: 0.15, max: 1,
+    get: () => FEEL.foilWidth, set: (v) => { FEEL.foilWidth = v; setFinish(); } },
+  { id: 'foilShift', label: 'Rainbow shift', hint: 'slides the rainbows across the skin', min: 0, max: 1,
+    get: () => FEEL.foilShift, set: (v) => { FEEL.foilShift = v; setFinish(); } },
+  { id: 'foilDrift', label: 'Rainbow drift', hint: 'how fast the rainbows keep sliding across the skin, in rainbows a second; 0 holds them still, below 0 runs them the other way', min: -0.5, max: 0.5,
+    get: () => FEEL.foilDrift, set: (v) => { FEEL.foilDrift = Math.abs(v) < 0.004 ? 0 : v; setFinish(); } },
+  { id: 'foilVivid', label: 'Rainbow vividness', hint: 'how saturated the rainbow colours are; 0 is silver', min: 0, max: 1.6,
+    get: () => FEEL.foilVivid, set: (v) => { FEEL.foilVivid = v; setFinish(); } },
+  { id: 'foilFresnel', label: 'Fresnel vividness', hint: 'ties the vividness to the viewing angle: above 0 the colours are vivid only where the skin slopes away from you (dents, creases, edges) and silver where it faces you; below 0 the other way round; 0 is even', min: -1, max: 1,
+    get: () => FEEL.foilFresnel, set: (v) => { FEEL.foilFresnel = v; setFinish(); } },
+  { id: 'foilFresnelReach', label: 'Fresnel reach', hint: 'how steep a slope counts as fully edge-on; lower and gentler slopes count', min: 0.002, max: 0.5, log: true,
+    get: () => FEEL.foilFresnelReach, set: (v) => { FEEL.foilFresnelReach = v; setFinish(); } },
+  { id: 'foilCrease', label: 'Crease colour', hint: 'higher gives each crease colours of its own; lower keeps to broad, smooth sweeps', min: 0, max: 1,
+    get: () => FEEL.foilCrease, set: (v) => { FEEL.foilCrease = v; setFinish(); } },
+  { id: 'foilGrain', label: 'Grain', hint: 'fine speckle in the foil; 0 is smooth', min: 0, max: 1.5,
+    get: () => FEEL.foilGrain, set: (v) => { FEEL.foilGrain = v; setFinish(); } },
+
+  { group: 'Base colour' },
+  { id: 'baseHue', label: 'Hue', hint: 'the colour of the skin itself, under and between the rainbows: 0 red, 30 orange, 60 yellow, 120 green, 180 cyan, 240 blue, 300 pink', min: 0, max: 360,
+    get: () => FEEL.baseHue, set: (v) => { FEEL.baseHue = v; setFinish(); } },
+  { id: 'baseSat', label: 'Saturation', hint: 'how colourful the base colour is; 0 is silver grey', min: 0, max: 1,
+    get: () => FEEL.baseSat, set: (v) => { FEEL.baseSat = v; setFinish(); } },
+  { id: 'baseLight', label: 'Lightness', hint: 'how light the base colour is', min: 0.1, max: 0.95,
+    get: () => FEEL.baseLight, set: (v) => { FEEL.baseLight = v; setFinish(); } },
 ];
 
 const tuneDefaults = {};
 const tuneInputs = {};
-const fmt = (v) => (Math.abs(v) >= 10 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : Math.abs(v) >= 0.01 ? v.toFixed(3) : v.toExponential(1));
+const fmt = (v) => (v === 0 ? '0' : Math.abs(v) >= 10 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : Math.abs(v) >= 0.01 ? v.toFixed(3) : v.toExponential(1));
 const toSlider = (c, v) => (c.log ? Math.log(v / c.min) / Math.log(c.max / c.min) : (v - c.min) / (c.max - c.min));
 const fromSlider = (c, t) => (c.log ? c.min * Math.pow(c.max / c.min, t) : c.min + (c.max - c.min) * t);
 
@@ -1413,11 +1848,67 @@ function buildTunePanel() {
   version.className = 'version';
   version.textContent = VERSION;
   tunePanel.appendChild(version);
+  const stop = document.createElement('button');
+  stop.className = 'stop';
+  stop.textContent = 'Stop the playback';
+  stop.addEventListener('click', stopLoop);
+  tunePanel.appendChild(stop);
+  // The sliders are sorted into sub-menus, each closed until it is tapped and
+  // only one open at a time, so the panel stays short.
+  const menus = [];
+  const openMenu = (name) => {
+    for (const m of menus) {
+      const open = m.name === name;
+      m.head.classList.toggle('open', open);
+      m.head.setAttribute('aria-expanded', open);
+      m.body.hidden = !open;
+    }
+    remember();
+  };
+  // Inside a menu each section is a sub-menu of its own, again one open at a time.
+  const openSub = (menu, name) => {
+    for (const sub of menu.subs) {
+      const open = sub.name === name;
+      sub.head.classList.toggle('open', open);
+      sub.head.setAttribute('aria-expanded', open);
+      sub.body.hidden = !open;
+    }
+    remember();
+  };
+  const remember = () => {
+    const menu = menus.find((m) => m.head.classList.contains('open'));
+    const sub = menu && menu.subs.find((x) => x.head.classList.contains('open'));
+    try { localStorage.setItem(MENU_KEY, menu ? menu.name + (sub ? '/' + sub.name : '') : ''); } catch (err) { /* private mode */ }
+  };
+  let into = tunePanel, within = null;
   for (const c of tuneControls) {
+    if (c.menu) {
+      const head = document.createElement('button');
+      head.className = 'menu';
+      head.textContent = c.menu;
+      head.title = c.about;
+      const body = document.createElement('div');
+      body.className = 'menu-body';
+      body.hidden = true;
+      head.addEventListener('click', () => openMenu(head.classList.contains('open') ? null : c.menu));
+      tunePanel.append(head, body);
+      within = { name: c.menu, head, body, subs: [] };
+      menus.push(within);
+      into = body;
+      continue;
+    }
     if (c.group) {
-      const h = document.createElement('h2');
-      h.textContent = c.group;
-      tunePanel.appendChild(h);
+      const menu = within;
+      const head = document.createElement('button');
+      head.className = 'sub';
+      head.textContent = c.group;
+      const body = document.createElement('div');
+      body.className = 'sub-body';
+      body.hidden = true;
+      head.addEventListener('click', () => openSub(menu, head.classList.contains('open') ? null : c.group));
+      menu.body.append(head, body);
+      menu.subs.push({ name: c.group, head, body });
+      into = body;
       continue;
     }
     tuneDefaults[c.id] = c.get();
@@ -1445,9 +1936,15 @@ function buildTunePanel() {
       wake();
     });
     label.appendChild(input);
-    tunePanel.appendChild(label);
+    into.appendChild(label);
     tuneInputs[c.id] = { input, val };
   }
+  let lastOpen = null;
+  try { lastOpen = localStorage.getItem(MENU_KEY); } catch (err) { /* private mode */ }
+  const [lastMenu, lastSub] = (lastOpen || '').split('/');
+  const reopen = menus.find((m) => m.name === lastMenu);
+  if (reopen && lastSub && reopen.subs.some((x) => x.name === lastSub)) openSub(reopen, lastSub);
+  openMenu(reopen ? lastMenu : null);
 
   const buttons = document.createElement('div');
   buttons.className = 'buttons';
@@ -1459,6 +1956,7 @@ function buildTunePanel() {
   box.readOnly = true;
   reset.addEventListener('click', () => {
     applyTune(tuneDefaults);
+    resetSkin();   // the membrane goes back to rest as well
     try { localStorage.removeItem(TUNE_KEY); } catch (err) { /* private mode */ }
   });
   copy.addEventListener('click', async () => {
@@ -1475,11 +1973,16 @@ function buildTunePanel() {
   save.textContent = 'Save as default';
   const note = document.createElement('div');
   note.className = 'hint';
-  note.textContent = 'Saves a copy of this page with the current settings built in.';
+  note.textContent = savesInPlace
+    ? 'Writes the current settings into index.html on this computer.'
+    : 'Saves a copy of this page with the current settings built in.';
   save.addEventListener('click', async () => {
     let message = 'Saved';
-    try { if (!(await saveAsDefault())) message = 'Cancelled'; }
-    catch (err) { message = 'Could not save'; console.error(err); }
+    try {
+      const saved = await saveAsDefault();
+      if (!saved) message = 'Cancelled';
+      else if (saved === 'in place') message = 'Saved to index.html';
+    } catch (err) { message = 'Could not save'; console.error(err); }
     save.textContent = message;
     setTimeout(() => { save.textContent = 'Save as default'; }, 1800);
   });
@@ -1491,7 +1994,11 @@ function buildTunePanel() {
   // positions would otherwise hide the new defaults on every device.
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(TUNE_KEY)); } catch (err) { /* nothing saved */ }
-  const current = saved && saved.madeFor === JSON.stringify(tuneDefaults) && saved.values;
+  let madeFor = null;
+  try { madeFor = saved && JSON.parse(saved.madeFor); } catch (err) { /* not ours */ }
+  // (in whatever order they are listed; a slider added since then does not count as a change)
+  const same = madeFor && Object.keys(madeFor).every((key) => madeFor[key] === tuneDefaults[key]);
+  const current = same && saved.values;
   if (saved && !current) { try { localStorage.removeItem(TUNE_KEY); } catch (err) { /* private mode */ } }
   applyTune(current || tuneDefaults);
 }
@@ -1527,8 +2034,29 @@ function withDefaults(source) {
   return baked.includes(line) ? baked : null;
 }
 
-// Saves that copy: over the original where the browser lets you pick the file, as a download otherwise.
+// Opened through serve.py on this computer, the page can have its settings
+// written straight into index.html: one click, no file to pick.
+const savesInPlace = location.protocol === 'http:' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
+async function saveInPlace() {
+  try {
+    const response = await fetch('save-defaults', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(tuneValues()) });
+    return response.ok && (await response.json()).saved === true;
+  } catch (err) { return false; }   // a plain file server: save a copy instead
+}
+
+// Saves the current settings as the defaults: into index.html itself where the
+// page is served by serve.py; otherwise as a copy of the page, over the original
+// where the browser lets you pick the file, as a download where it does not.
 async function saveAsDefault() {
+  const saving = tuneValues();
+  if (savesInPlace && await saveInPlace()) {
+    // The file's defaults are now these values: remember later slider moves
+    // against them, or the next reload would take them for stale and drop them.
+    Object.assign(tuneDefaults, saving);
+    try { localStorage.removeItem(TUNE_KEY); } catch (err) { /* private mode */ }
+    return 'in place';
+  }
   const text = await bakedSource();
   if (window.showSaveFilePicker) {
     try {
