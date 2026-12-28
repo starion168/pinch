@@ -80,6 +80,10 @@
   #tune .buttons { display: flex; gap: 8px; margin-top: 18px; }
   #tune button { flex: 1; padding: 9px 6px; border: 0; border-radius: 6px; font: inherit; color: #fff; background: rgba(255, 255, 255, .16); cursor: pointer; }
   #tune button.save { display: block; width: 100%; margin: 8px 0 4px; color: #000; background: rgba(255, 255, 255, .9); }
+  #tune .camera .buttons { margin-top: 8px; }
+  #tune .camera button.lit { color: #000; background: rgba(255, 255, 255, .9); }
+  #tune .camera .seen { display: block; width: 100%; margin-top: 8px; border-radius: 6px; image-rendering: auto; }
+  #tune .camera .seen[hidden] { display: none; }
   #tune textarea { width: 100%; box-sizing: border-box; height: 90px; margin-top: 10px; font: 11px ui-monospace, Consolas, monospace; display: none; }
 </style>
 <script type="importmap">
@@ -154,6 +158,9 @@ const FEEL = {
 
   pressDepth: 0.11,      // how deep a finger sinks
   fingerRadius: 0.085,   // roundness of the fingertip (bigger is blunter)
+  camPush: 0.06,         // how deep movement seen by the camera presses the skin in
+  camSense: 0.5,         // how little movement the camera needs to see before it presses (0 = only big, bold movement; 1 = the slightest)
+  camLinger: 0.3,        // seconds a press from the camera stays after the movement has stopped
   edgeDamp: 0,           // how much ripples are soaked up near the frame instead of bouncing back off it (0 = bounce as before, 1 = none come back)
   rippleSpeed: 1,        // how fast ripples and creases travel through the skin (1 = as fast as Speed allows; lower = slower, reaching just as far)
   sinkTime: 0.11,        // seconds for a finger to sink in, and to draw back out when it lifts
@@ -203,9 +210,9 @@ const FEEL = {
 // override the numbers above. Keep this on one line: the button rewrites it.
 // Shown at the top of the settings panel, to tell which copy of the app a device
 // has loaded. Raise the number with every change to this file.
-const VERSION = 'Version 69 \u00b7 24 Dec 2026';
+const VERSION = 'Version 70 \u00b7 29 Dec 2026';
 
-const SAVED_DEFAULTS = {"stepsPerSecond":274.4,"rippleSpeed":0.1324,"edgeDamp":0,"damping":0.0494,"thickness":0.0816,"recoverTime":0.05,"airSpring":0.000003795,"tautness":0.02151,"stretch":0.06788,"slideDrag":0.02394,"uneven":0,"bend":0.03785,"pressDepth":0.05585,"fingerRadius":0.03,"sinkTime":0.2661,"swell":2.794,"pressure":0.000005,"pushSwell":0.2225,"pushSpread":0.8895,"drawIn":0.0524,"pushTravel":0.0855,"lightX":0.746,"lightY":1.012,"lightHeight":0.78,"tiltLight":3,"foil":0.795,"foilRainbow":1,"foilBands":0.7287,"foilWidth":0.5971,"foilShift":0.202,"foilDrift":-0.198,"foilVivid":1.6,"foilFresnel":-0.726,"foilFresnelReach":0.04122,"foilCrease":0.563,"foilGrain":0,"shine":0.2075,"shineSize":1.734,"baseHue":304.6,"baseSat":0,"baseLight":0.1,"loopPause":0.42,"steady":3.696,"grip":0.0001,"inflate":0.00000555,"maxSlide":0.07736};
+const SAVED_DEFAULTS = {"stepsPerSecond":274.4,"rippleSpeed":0.1324,"edgeDamp":0,"damping":0.0494,"thickness":0.0816,"recoverTime":0.05,"airSpring":0.000003795,"tautness":0.02151,"stretch":0.06788,"slideDrag":0.02394,"uneven":0,"bend":0.03785,"pressDepth":0.05585,"fingerRadius":0.03,"sinkTime":0.2661,"swell":2.794,"pressure":0.000005,"pushSwell":0.2225,"pushSpread":0.8895,"drawIn":0.0524,"pushTravel":0.0855,"lightX":0.746,"lightY":1.012,"lightHeight":0.78,"tiltLight":3,"foil":0.795,"foilRainbow":1,"foilBands":0.7287,"foilWidth":0.5971,"foilShift":0.202,"foilDrift":-0.198,"foilVivid":1.6,"foilFresnel":-0.726,"foilFresnelReach":0.04122,"foilCrease":0.563,"foilGrain":0,"shine":0.2075,"shineSize":1.734,"baseHue":304.6,"baseSat":0,"baseLight":0.1,"loopPause":0.42,"steady":3.696,"grip":0.0001,"inflate":0.00000555,"maxSlide":0.07736,"camPush":0.06,"camSense":0.5,"camLinger":0.3};
 Object.assign(FEEL, SAVED_DEFAULTS);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -235,6 +242,8 @@ const simFragment = /* glsl */`
   uniform float uBulgeTaut;        // how taut the air pulls the skin of a bulge
   uniform float uDrawIn;           // how far a bulge between fingers draws skin in past a finger at its edge
   uniform float uPace;             // how much of each step's pull is taken: below 1 everything in the skin travels slower
+  uniform sampler2D uSeen;         // where the camera sees movement (0 to 1), laid over the frame
+  uniform vec2 uSeenPush;          // how quickly that movement presses the skin in each step, and how deep
   uniform float uEdgeSoak;         // how strongly the skin near the frame soaks up ripples
   uniform float uGlide;            // how much of the settling also holds back sideways sliding
   uniform float uUneven;           // how readily the skin's unevenness gives way round a finger that is sinking in
@@ -476,14 +485,14 @@ const simFragment = /* glsl */`
     // a fingertip gave it last step (kept beside its position) is slowed to the
     // skin's own pace, like everything else in it.
     float kept = 1.0 - sqrt(uPace);
-    speed.z += kept * texelFetch(uCur, p, 0).a;
+    speed.z += texelFetch(uCur, p, 0).a;   // (what is kept beside the position is the speed to take back off)
     vec4 e = texelFetch(uCur, p + E, 0), w = texelFetch(uCur, p - E, 0), n = texelFetch(uCur, p + N, 0), so = texelFetch(uCur, p - N, 0);
     vec3 around = 0.25 * (
         e.xyz - texelFetch(uPrev, p + E, 0).xyz
       + w.xyz - texelFetch(uPrev, p - E, 0).xyz
       + n.xyz - texelFetch(uPrev, p + N, 0).xyz
       + so.xyz - texelFetch(uPrev, p - N, 0).xyz);
-    around.z += 0.25 * kept * (e.a + w.a + n.a + so.a);
+    around.z += 0.25 * (e.a + w.a + n.a + so.a);
     speed = mix(speed, around, uDyn.y) * (1.0 - uDyn.x * vec3(uGlide, uGlide, 1.0));   // sideways sliding can be held back less than bouncing
     // The frame holds the skin still, so a ripple reaching it bounces straight back.
     // Edge damping soaks ripples up in a band along the frame instead: the hold on
@@ -523,10 +532,26 @@ const simFragment = /* glsl */`
         pos.xy = restHere.xy + movedHere.xy + carried + slip;
       }
     }
+    // The camera: where it sees movement the skin is pressed in, as if a soft hand
+    // were held over it there. It is eased down, not struck, and none of that speed
+    // is left with the skin: it stops where the hand stops, at any Ripple speed.
+    // (The movement map is coarse; four taps half a point apart round its squares off.)
+    float easedDown = 0.0;
+    if (uSeenPush.y > 0.0) {
+      vec2 at = (vec2(p) + 0.5) / uGrid, half_ = 0.5 / vec2(textureSize(uSeen, 0));
+      float seen = 0.25 * (texture2D(uSeen, at + half_).r + texture2D(uSeen, at - half_).r
+                         + texture2D(uSeen, at + vec2(half_.x, -half_.y)).r + texture2D(uSeen, at - vec2(half_.x, -half_.y)).r);
+      seen *= smoothstep(0.0, 10.0, min(cellsIn.x, cellsIn.y));
+      float lid = restHere.z - uSeenPush.y * seen;
+      if (seen > 0.0 && pos.z > lid) {
+        easedDown = (pos.z - lid) * uSeenPush.x;
+        pos.z -= easedDown;
+      }
+    }
     moved = pos - restHere;
     float slide = length(moved.xy);
     if (slide > uMisc.z) moved.xy *= uMisc.z / slide;
-    gl_FragColor = vec4(moved, pushedDown);
+    gl_FragColor = vec4(moved, kept * pushedDown + easedDown);
   }
 `;
 
@@ -803,6 +828,8 @@ const simUniforms = {
 
   uGlide: { value: 1 },
   uEdgeSoak: { value: 0 },
+  uSeen: { value: null },
+  uSeenPush: { value: new THREE.Vector2(0, 0) },
   uPace: { value: 1 },
   uGrid: { value: new THREE.Vector2(2, 2) },
   uK: { value: new THREE.Vector4() },
@@ -1449,7 +1476,7 @@ function tick(dt) {
   updateFingers(dt);
   // While a finger is on it the skin has slack to crease; once every finger is off,
   // the air pulls it tight again and the creases are drawn back out.
-  const target = fingers.size > 0 ? 1 : easingOut;   // (a finger drawing back out still holds some slack)
+  const target = fingers.size > 0 ? 1 : Math.max(easingOut, seeing.peak);   // (a finger drawing back out still holds some slack, and so does a press from the camera)
   held += (target - held) * (1 - Math.exp(-dt / (target ? 0.08 : FEEL.recoverTime)));
   const taut = FEEL.restTautness + (FEEL.tautness - FEEL.restTautness) * held;
   const slide = FEEL.restSlideSpring + (FEEL.slideSpring - FEEL.restSlideSpring) * held;
@@ -1461,6 +1488,7 @@ function tick(dt) {
   const pace = Math.min(Math.max(FEEL.rippleSpeed, 0.05), 1);
   simUniforms.uPace.value = pace * pace;
   simUniforms.uAirDamping.value = 1.4 * Math.sqrt(FEEL.pressure) / pace;
+  simUniforms.uSeenPush.value.set(1 - Math.exp(-1 / (FEEL.stepsPerSecond * 0.06)), seeing.peak > 0 ? FEEL.camPush : 0);
   simUniforms.uEdgeSoak.value = 1 - Math.pow(1 - 0.3 * Math.min(Math.max(FEEL.edgeDamp, 0), 1), Math.sqrt(pace));
   simUniforms.uK.value.set(FEEL.stretch, FEEL.stretch * FEEL.shear, FEEL.bend, taut);
   simUniforms.uDyn.value.set(1 - Math.pow(1 - FEEL.damping, pace), FEEL.thickness * pace, FEEL.airSpring, slide);
@@ -1499,7 +1527,7 @@ function tick(dt) {
   frameMs += (performance.now() - t0 - frameMs) * 0.1;
 
   // Nothing has touched it for a while: everything has settled, so stop drawing.
-  if (fingers.size === 0) { idleTime += dt; if (idleTime > 6) awake = false; }
+  if (fingers.size === 0 && seeing.peak === 0) { idleTime += dt; if (idleTime > 6) awake = false; }
   else idleTime = 0;
 }
 
@@ -1518,6 +1546,7 @@ function frame(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.05);
   lastTime = now;
   updateTilt(dt);
+  if (seeing.source && !paused && look(dt)) wake();
   // The rainbows keep sliding across the skin, whether or not the skin is moving.
   if (!paused && FEEL.foilDrift !== 0 && FEEL.foil > 0 && FEEL.foilRainbow > 0) {
     foilDrifted = (((foilDrifted + FEEL.foilDrift * dt) % 1) + 1) % 1;
@@ -1678,6 +1707,216 @@ window.addEventListener('resize', () => {
 // top-left of the screen, e.g. balloon.down('a', 0.5, 0.4); balloon.up('a')
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Camera (off until it is turned on in the Camera menu). Each picture from it is
+// shrunk to a few dozen points across and compared with what each point has
+// looked like lately; where it differs, something is moving there, and the skin
+// under that spot is pressed in. The picture is only ever read here, in the
+// page: nothing of it is kept or sent anywhere.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SEEN_SHORT = 48;   // points across the short side of the frame
+const seeing = {
+  source: null,          // what is being looked at: the camera's video, or a picture fed in for a test
+  stream: null,
+  facing: 'user',        // 'user' = the camera on the screen's side, 'environment' = the one on the back
+  mirrored: true,        // the front camera is shown as a mirror, so a hand moving left moves the skin on the left
+  peak: 0,               // the strongest movement anywhere at the moment (0 = none)
+  w: 0, h: 0, blur: null, soft: null,
+  view: document.createElement('canvas'),   // the shrunken picture, also shown in the menu
+  usual: null,           // how bright each point has been lately
+  level: null,           // how much movement each point shows, easing away afterwards
+  map: null,             // the same, softened, as the simulation reads it
+  texture: null,
+  lastTime: -1, sinceLook: 0,
+  onChange: () => {},    // the menu's own refresh
+  state: 'off', problem: '',
+};
+seeing.pen = seeing.view.getContext('2d', { willReadFrequently: true });
+
+function sizeSeeing() {
+  const w = Math.max(8, Math.round(SEEN_SHORT * WX)), h = Math.max(8, Math.round(SEEN_SHORT * WY));
+  if (w === seeing.w && h === seeing.h && seeing.texture) return;
+  seeing.w = seeing.view.width = w;
+  seeing.h = seeing.view.height = h;
+  seeing.usual = null;
+  seeing.level = new Float32Array(w * h);
+  seeing.soft = new Float32Array(w * h);
+  seeing.blur = new Float32Array(w * h);
+  seeing.map = new Uint8Array(w * h);
+  if (seeing.texture) seeing.texture.dispose();
+  seeing.texture = new THREE.DataTexture(seeing.map, w, h, THREE.RedFormat, THREE.UnsignedByteType);
+  seeing.texture.magFilter = seeing.texture.minFilter = THREE.LinearFilter;
+  seeing.texture.needsUpdate = true;
+  simUniforms.uSeen.value = seeing.texture;
+}
+
+// Takes in the latest picture, if there is a new one. True while anything is moving.
+function look(dt) {
+  sizeSeeing();
+  const src = seeing.source, { w, h, pen, level, soft, map } = seeing;
+  const srcW = src.videoWidth || src.width, srcH = src.videoHeight || src.height;
+  if (!srcW || !srcH) return seeing.peak > 0;
+  // Only a new picture is worth comparing (the camera makes fewer than the screen draws).
+  seeing.sinceLook += dt;
+  const stamp = src.currentTime;
+  if (stamp !== undefined ? stamp === seeing.lastTime : seeing.sinceLook < 0.03) return seeing.peak > 0;
+  seeing.lastTime = stamp;
+  const passed = Math.min(seeing.sinceLook, 0.25);
+  seeing.sinceLook = 0;
+
+  // The middle of the picture, cut to the frame's shape.
+  const cut = Math.min(srcW / w, srcH / h), cutW = w * cut, cutH = h * cut;
+  pen.setTransform(seeing.mirrored ? -1 : 1, 0, 0, 1, seeing.mirrored ? w : 0, 0);
+  pen.drawImage(src, (srcW - cutW) / 2, (srcH - cutH) / 2, cutW, cutH, 0, 0, w, h);
+  const px = pen.getImageData(0, 0, w, h).data;
+  const count = w * h;
+  const bright = soft;   // (borrowed until the softening below)
+  for (let i = 0; i < count; i++) bright[i] = (0.25 * px[4 * i] + 0.6 * px[4 * i + 1] + 0.15 * px[4 * i + 2]) / 255;
+  if (!seeing.usual) { seeing.usual = Float32Array.from(bright); return false; }
+  const usual = seeing.usual;
+  // The whole picture growing lighter or darker at once is the camera adjusting
+  // itself, not something moving: that shared change is left out.
+  let shift = 0;
+  for (let i = 0; i < count; i++) shift += bright[i] - usual[i];
+  shift /= count;
+  // Sensitivity sets how big a change counts. (A camera's picture always flickers a little.)
+  const least = 0.015 + 0.2 * Math.pow(1 - Math.min(Math.max(FEEL.camSense, 0), 1), 2);
+  const fade = Math.exp(-passed / Math.max(FEEL.camLinger, 0.02)), learn = 1 - Math.exp(-passed / 0.35);
+  for (let i = 0; i < count; i++) {
+    const change = Math.abs(bright[i] - usual[i] - shift);
+    const t = Math.min(Math.max((change - least) / (1.5 * least), 0), 1);
+    const moving = t * t * (3 - 2 * t);
+    level[i] = Math.max(level[i] * fade, level[i] + (moving - level[i]) * 0.6);
+    usual[i] += (bright[i] - usual[i]) * learn;   // what stays put stops counting as movement
+  }
+  // Softened, so the skin is pressed by a rounded shape and not by a grid of squares.
+  let peak = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    const from = pass ? soft : level;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let sum = 0, n = 0;
+        for (let b = -1; b <= 1; b++) {
+          const yy = y + b;
+          if (yy < 0 || yy >= h) continue;
+          for (let a = -1; a <= 1; a++) {
+            const xx = x + a;
+            if (xx < 0 || xx >= w) continue;
+            sum += from[yy * w + xx]; n++;
+          }
+        }
+        if (pass) {
+          const v = sum / n;
+          if (v > peak) peak = v;
+          map[(h - 1 - y) * w + x] = Math.round(255 * v);   // the picture's top row is the frame's top
+        } else seeing.blur[y * w + x] = sum / n;
+      }
+    }
+    if (!pass) soft.set(seeing.blur);
+  }
+  seeing.peak = peak < 0.02 ? 0 : peak;
+  seeing.texture.needsUpdate = true;
+  return seeing.peak > 0;
+}
+
+function clearSeeing() {
+  seeing.usual = null;
+  seeing.peak = 0;
+  seeing.lastTime = -1;
+  if (seeing.level) { seeing.level.fill(0); seeing.map.fill(0); seeing.texture.needsUpdate = true; }
+  wake();
+}
+
+function stopCamera() {
+  if (seeing.stream) for (const track of seeing.stream.getTracks()) track.stop();
+  if (seeing.video) seeing.video.srcObject = null;
+  seeing.stream = null;
+  seeing.source = null;
+  seeing.state = 'off';
+  seeing.problem = '';
+  clearSeeing();
+  seeing.onChange();
+}
+
+async function startCamera() {
+  stopCamera();
+  seeing.problem = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    seeing.problem = 'This browser cannot open a camera from this page.';
+    seeing.onChange();
+    return false;
+  }
+  seeing.state = 'asking';
+  seeing.onChange();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: seeing.facing, width: { ideal: 320 }, height: { ideal: 240 } },   // a small picture is plenty, and light work for a phone
+    });
+    if (!seeing.video) {
+      const video = seeing.video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');   // (phones otherwise open the video full screen)
+      video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+      document.body.appendChild(video);
+    }
+    seeing.video.srcObject = stream;
+    await seeing.video.play();
+    // (a computer's webcam faces the user whichever was asked for; only a phone's back camera is not a mirror)
+    const got = stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings().facingMode : undefined;
+    seeing.mirrored = (got || seeing.facing) !== 'environment';
+    seeing.stream = stream;
+    seeing.source = seeing.video;
+    seeing.state = 'on';
+    clearSeeing();
+  } catch (err) {
+    seeing.state = 'off';
+    seeing.problem = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')
+      ? 'The camera was not allowed. Allow it for this page in the browser, then try again.'
+      : err && (err.name === 'NotFoundError' || err.name === 'OverconstrainedError')
+        ? 'No camera was found.'
+        : 'The camera could not be opened' + (err && err.name ? ' (' + err.name + ').' : '.');
+  }
+  seeing.onChange();
+  return seeing.state === 'on';
+}
+window.addEventListener('pagehide', () => { if (seeing.stream) stopCamera(); });
+
+// The Camera menu's switch, its choice of camera, and a small view of what it sees.
+function buildCameraControls() {
+  const box = document.createElement('div');
+  box.className = 'camera';
+  const buttons = document.createElement('div');
+  buttons.className = 'buttons';
+  const power = document.createElement('button');
+  const side = document.createElement('button');
+  buttons.append(power, side);
+  const status = document.createElement('div');
+  status.className = 'hint';
+  seeing.view.className = 'seen';
+  box.append(buttons, status, seeing.view);
+  power.addEventListener('click', () => { if (seeing.state === 'off') startCamera(); else stopCamera(); });
+  side.addEventListener('click', () => {
+    seeing.facing = seeing.facing === 'user' ? 'environment' : 'user';
+    if (seeing.state === 'on') startCamera(); else seeing.onChange();
+  });
+  seeing.onChange = () => {
+    const front = seeing.facing === 'user';
+    power.textContent = seeing.state === 'off' ? 'Turn camera on' : seeing.state === 'asking' ? 'Waiting\u2026' : 'Turn camera off';
+    power.classList.toggle('lit', seeing.state === 'on');
+    side.textContent = front ? 'Use back camera' : 'Use front camera';
+    status.textContent = seeing.problem
+      || (seeing.state === 'asking' ? 'Waiting for the browser to allow the camera.'
+        : seeing.state === 'on' ? 'On, ' + (front ? 'front' : 'back') + ' camera. Move in front of it: the skin is pressed in where it sees movement.'
+        : 'Off. When it is on, the picture is only read here on this device; nothing is kept or sent.');
+    seeing.view.hidden = !seeing.source;
+  };
+  seeing.onChange();
+  return box;
+}
+
 window.balloon = {
   FEEL, SHAPE, uniforms, material, fingers, lifting, renderer,
   refresh: () => setFinish(),   // after changing a finish value in FEEL by hand
@@ -1699,6 +1938,9 @@ window.balloon = {
   touch: (nx, ny) => userDown('user', nx * WX, (1 - ny) * WY),
   drag: (nx, ny, when) => userMove('user', nx * WX, (1 - ny) * WY, 1, 1, when),
   lift: () => userUp('user'),
+  // the camera: `watch(picture)` feeds in a canvas in place of the camera (for checks), `look(dt)` takes in its next picture
+  seeing, look, watch: (picture) => { seeing.source = picture; seeing.mirrored = false; clearSeeing(); seeing.onChange(); },
+  stopCamera,
   loop,
   pause: () => togglePause(), isPaused: () => paused,
   run: (frames = 1, dt = 1 / 60) => { for (let i = 0; i < frames; i++) tick(dt); },
@@ -1766,6 +2008,12 @@ const tuneControls = [
 
   { group: 'Playback' },
   { id: 'loopPause', label: 'Pause between repeats', hint: 'seconds of rest after the recorded touch lifts before it plays again', min: 0, max: 2, ...feel('loopPause') },
+
+  { menu: 'Camera', about: 'movement the camera sees presses the skin' },
+  { build: buildCameraControls },
+  { id: 'camPush', label: 'Push depth', hint: 'how deep movement in front of the camera presses the skin in', min: 0, max: 0.2, ...feel('camPush') },
+  { id: 'camSense', label: 'Sensitivity', hint: 'how little movement it takes: low needs big, bold movement, high reacts to the slightest (and to a flickering picture in dim light)', min: 0, max: 1, ...feel('camSense') },
+  { id: 'camLinger', label: 'Linger', hint: 'seconds a press stays after the movement has stopped', min: 0.05, max: 3, log: true, ...feel('camLinger') },
 
   { menu: 'Material', about: 'how the skin looks' },
   { group: 'Light' },
@@ -1911,6 +2159,7 @@ function buildTunePanel() {
       into = body;
       continue;
     }
+    if (c.build) { into.appendChild(c.build()); continue; }
     tuneDefaults[c.id] = c.get();
     const label = document.createElement('label');
     const row = document.createElement('div');
